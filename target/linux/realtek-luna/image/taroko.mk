@@ -112,3 +112,25 @@ define Device/hsgq_x100dg
   DEVICE_PACKAGES := -iw gpon-provision
 endef
 TARGET_DEVICES += hsgq_x100dg
+
+define Device/technicolor_afm0003
+  DEVICE_VENDOR := Technicolor
+  DEVICE_MODEL := AFM0003
+  DEVICE_DTS := rtl9601ci_afm0003
+  DEVICE_DTS_DIR := $(DTS_DIR)/realtek-luna
+  SOC := rtl9601ci
+  # 128 MiB SPI-NAND, dual-bank (stock layout from /proc/mtd):
+  #   k0 = 0x800000 (8192k) at 0x1900000, r0 = 0x2a40000 (43264k) at 0x2100000.
+  # NAND support (CONFIG_LUNA_SPI_NAND) is not yet validated on this SoC family;
+  # bring-up is TFTP + bootm (initramfs in RAM, no flash write).
+  KERNEL_SIZE := $(call flash_kernel_size,8192k)
+  IMAGE_SIZE := 43264k
+  IMAGES := kernel.bin rootfs.bin sysupgrade.bin
+  IMAGE/kernel.bin := append-kernel | check-size $$(KERNEL_SIZE)
+  IMAGE/rootfs.bin := append-rootfs | pad-rootfs | check-size
+  IMAGE/sysupgrade.bin := append-rootfs | pad-rootfs | check-size | sysupgrade-tar rootfs=$$$$@ | append-metadata
+  # No WiFi.  SFP-module form factor (HSGMII SerDes uplink), same as X100DG.
+  # Also sold as LEOX LXT-010S-H and HiSense LTE3415-SH+ (same hardware).
+  DEVICE_PACKAGES := -iw gpon-provision
+endef
+TARGET_DEVICES += technicolor_afm0003

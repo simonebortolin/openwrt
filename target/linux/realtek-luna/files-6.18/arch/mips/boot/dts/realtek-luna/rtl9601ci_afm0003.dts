@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Technicolor/Vantiva AFM0003 GPON ONU -- Realtek RTL9601CI.
+ * Also sold as LEOX LXT-010S-H and HiSense LTE3415-SH+ (same hardware).
+ *
+ * SFP-module form factor, 32 MB DDR2, 128 MB SPI-NAND, 1x 2.5GBaseT
+ * (HSGMII SerDes), no WiFi.  BOSA self-managed (no RTL8290B, no GN25L95).
+ *
+ * ODM: Technicolor (Vantiva); the LEOX and HiSense variants are rebadged.
+ * SFP EEPROM identifies "Technicolor AFM0003", SC/APC, 1300 Mbaud.
+ *
+ * Clean-room: board description from observed hardware only (telnet shell,
+ * flash dumps, MIB dumps, SFP EEPROM on hack-gpon.org).
+ *
+ * Copyright (C) 2026 Simone Bortolin
+ */
+
+/dts-v1/;
+
+#include "rtl9602c.dtsi"
+
+/ {
+	model = "Technicolor AFM0003 (RTL9601CI, console bring-up)";
+	compatible = "technicolor,afm0003", "realtek,rtl9601ci";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	/* 32 MB DDR2, two spans with PON packet pool holes.
+	 * MSTBASE_DS=0x016ff000, MSTBASE_US=0x01eff000 -- assumed identical
+	 * to X100DG / F6005 (same 32 MB RTL9601D-class die).  UNVERIFIED on
+	 * this board (not accessible via telnet). */
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00000000 0x016ff000>, <0x01800000 0x006ff000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		pbo_ds: stock-reserved@16ff000 {
+			no-map;
+			reg = <0x016ff000 0x00101000>;
+		};
+
+		pbo_us: stock-reserved@1eff000 {
+			no-map;
+			reg = <0x01eff000 0x00101000>;
+		};
+	};
+
+	/* BOSA: self-managed (no BOSA_TYPE/DRV in stock flash, no dedicated
+	 * optics driver module).  GPIO pad list UNKNOWN -- not accessible via
+	 * telnet; to be filled once serial console access is available. */
+	pon-optics {
+		realtek,optics-self-managed;
+	};
+
+	#include "rtl9601ci_afm0003-omci-uni.dtsi"
+};
+
+/* 32 MB RAM: same ring limit as X100DG / F6005 (256 entries, ~600 KB). */
+&nic {
+	realtek,rx-ring-entries = <256>;
+	/* WAN MAC offset UNKNOWN -- stock LAN MAC 10:39:4e:xx:xx:xx; using
+	 * offset 1 as a placeholder (same as X100DG, to be measured). */
+	realtek,wan-mac-offset = <1>;
+};
+
+/* This board has 128 MiB SPI-NAND, NOT SPI-NOR.  Disable the SPI-NOR node
+ * inherited from rtl9602c.dtsi. */
+&spi_nor {
+	status = "disabled";
+};
+
+/* 128 MiB SPI-NAND.  The mainline rtl9301-snand controller and BCH ECC
+ * engine are the RTL93xx IP blocks reused across Luna SoCs.  Register
+ * addresses below are from the RTL9607C; they are UNVERIFIED on the
+ * RTL9601CI.  Both nodes stay disabled until validated on hardware.
+ *
+ * Stock partition layout (from /proc/mtd, dual-bank):
+ *   boot=768k  env=128k  env2=128k  config=24M
+ *   k0=8M  r0=42.25M  k1=8M  r1=42.25M  reserved=2.5M
+ * OpenWrt occupies bank 0 (k0 + r0); bank 1 preserves stock for recovery.
+ *
+ * CONFIG_LUNA_SPI_NAND must be enabled in config-6.18 for these nodes to
+ * have any effect (currently disabled -- all existing taroko boards use
+ * SPI-NOR). */
+
+/* GPON: PON packet buffer regions (US then DS, as luna_gpon reads them).
+ * LED indices UNKNOWN -- cannot be read via telnet; to be filled once
+ * serial console access is available. */
+&gpon {
+	memory-region = <&pbo_us>, <&pbo_ds>;
+};
