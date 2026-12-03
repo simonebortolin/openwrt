@@ -88,6 +88,9 @@ endif
 DEFAULT_PACKAGES := $(filter-out urngd,$(DEFAULT_PACKAGES))
 
 DEFAULT_PACKAGES += \
+	kmod-bridge \
+	kmod-8021q \
+	kmod-ipv6 \
 	kmod-gpio-button-hotplug \
 	uboot-envtools \
 	iw \
