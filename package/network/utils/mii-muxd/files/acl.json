@@ -1,0 +1,7 @@
+{
+  "mii-mux": {
+    "description": "Inspect MII mux status or configure its policy",
+    "read": { "ubus": { "mii-mux": ["status"] } },
+    "write": { "ubus": { "mii-mux": ["apply"] } }
+  }
+}
