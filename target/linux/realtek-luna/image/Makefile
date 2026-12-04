@@ -9,6 +9,16 @@ include $(INCLUDE_DIR)/image.mk
 # TFTP'd into RAM and bootm'd; no flash write during bring-up.
 KERNEL_LOADADDR:=0x80000000
 
+# lc=2 instead of the OpenWrt default lc=1: doubles the literal-context
+# probability models (from 4 to 16 per position), so the compressor predicts
+# bytes better without changing the data.  lc+lp must be <= 4 for standard
+# LZMA SDK decoders (including the vendor U-Boot on every Luna board);
+# lc=2+lp=2 = 4, at the limit.  The decompressor's RAM cost rises from 6 KiB
+# to 24 KiB — negligible on a 32-128 MiB board.
+define Build/lzma
+	$(call Build/lzma-no-dict,-lc2 -lp2 -pb2 $(1))
+endef
+
 define Device/Default
   PROFILES := Default
   KERNEL_NAME := vmlinux
