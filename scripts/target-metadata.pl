@@ -203,7 +203,7 @@ EOF
 	foreach my $target (@target) {
 		next unless $target->{def_subtarget};
 		print <<EOF;
-	default TARGET_$target->{conf}_@{[confstr($target->{def_subtarget})]} if TARGET_$target->{conf}
+	default TARGET_$target->{conf}_@{[metadata::confstr($target->{def_subtarget})]} if TARGET_$target->{conf}
 EOF
 	}
 	print <<EOF;
@@ -364,7 +364,7 @@ EOF
 
 	foreach my $target (@target) {
 		foreach my $subtarget (@{$target->{subtargets}}) {
-			print "\t\tdefault \"$subtarget\" if TARGET_".$target->{conf}."_".confstr($subtarget)."\n";
+			print "\t\tdefault \"$subtarget\" if TARGET_".$target->{conf}."_".metadata::confstr($subtarget)."\n";
 		}
 	}
 	print <<EOF;
