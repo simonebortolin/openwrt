@@ -572,6 +572,7 @@ static int l34_neigh_del(struct rtl9602c_l34 *l, struct l34_flow *f)
 	return ret;
 }
 
+#ifdef CONFIG_GPON_FLOW_OFFLOAD
 static int l34_neigh_add(struct rtl9602c_l34 *l, struct l34_flow *f,
 			 u32 ip, const u8 *mac)
 {
@@ -592,6 +593,7 @@ static int l34_neigh_add(struct rtl9602c_l34 *l, struct l34_flow *f,
 	mutex_unlock(&l->lock);
 	return ret;
 }
+#endif
 
 /* Caller holds the L2/L34 table lock. */
 static int l34_cf_write(struct rtl9602c_l34 *l, u8 type, u16 addr,
