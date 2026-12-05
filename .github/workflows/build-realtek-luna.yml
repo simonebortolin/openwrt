@@ -293,9 +293,14 @@ jobs:
           make target/linux/compile -j$(nproc) V=s 2>&1 | tee /tmp/kernel-build.log | tail -40
           echo "KERNEL_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
 
-      - name: End of kernel build log
+      - name: Kernel build errors
         if: failure()
-        run: tail -80 /tmp/kernel-build.log 2>/dev/null || true
+        run: |
+          echo "=== Compilation errors ==="
+          grep -E '(error:|undefined reference|fatal error|Error 1$)' /tmp/kernel-build.log 2>/dev/null | grep -v 'recursive dependency' | head -60 || true
+          echo
+          echo "=== Last 80 lines ==="
+          tail -80 /tmp/kernel-build.log 2>/dev/null || true
 
       # ---- ISA audit: the build gate ----
       # An instruction this CPU lacks links clean and traps on the device.
