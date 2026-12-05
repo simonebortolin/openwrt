@@ -302,6 +302,15 @@ jobs:
           echo "=== Last 80 lines ==="
           tail -80 /tmp/kernel-build.log 2>/dev/null || true
 
+      - name: Upload kernel build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-build-log-${{ matrix.subtarget }}-${{ github.sha }}
+          path: /tmp/kernel-build.log
+          retention-days: 7
+          if-no-files-found: ignore
+
       # ---- ISA audit: the build gate ----
       # An instruction this CPU lacks links clean and traps on the device.
 
