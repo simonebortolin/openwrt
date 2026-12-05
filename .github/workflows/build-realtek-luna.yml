@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# Compiler validation for the RLX/Lexra "Taroko" core (realtek-luna/taroko).
+# Compiler validation for the RLX/Lexra "Taroko" core (realtek-luna/taroko
+# and realtek-luna/taroko-sfp).
 #
 # The Taroko is NOT standard MIPS.  It lacks trap instructions (teq/tne/...),
 # has a branch-delay-slot erratum with three-operand mul (990-mips-fix-rlx),
@@ -11,7 +12,8 @@
 #
 # Jobs (most run in parallel):
 #   patch-check       the RLX GCC patch still exists and is non-empty
-#   build             toolchain + compiler-flag validation + kernel + ISA audit
+#   build (matrix)    toolchain + compiler-flag validation + kernel + ISA audit
+#                     for both taroko (WiFi routers) and taroko-sfp (SFP ONUs)
 #
 # The full firmware image (packages + rootfs) builds on every run so that
 # initramfs images are always available for TFTP bring-up.
@@ -85,24 +87,39 @@ jobs:
 
       - name: taroko CFLAGS include the three RLX mitigations
         run: |
-          mk=target/linux/realtek-luna/taroko/target.mk
-          for flag in -mfix-rlx -mdivide-breaks -fno-schedule-insns2; do
-            grep -q -- "$flag" "$mk" || {
-              echo "FAIL: $flag missing from $mk" >&2
-              exit 1
-            }
+          for mk in target/linux/realtek-luna/taroko/target.mk \
+                    target/linux/realtek-luna/taroko-sfp/target.mk; do
+            for flag in -mfix-rlx -mdivide-breaks -fno-schedule-insns2; do
+              grep -q -- "$flag" "$mk" || {
+                echo "FAIL: $flag missing from $mk" >&2
+                exit 1
+              }
+            done
+            echo "$mk: $(grep '^CFLAGS' "$mk")"
           done
-          echo "taroko CFLAGS: $(grep '^CFLAGS' "$mk")"
 
   # Build the cross-toolchain (the expensive part, cached), validate the
   # compiler flags on small test programs, then build and audit the kernel.
+  # Both RLX subtargets share the same toolchain (same CFLAGS, same CPU_TYPE).
   build:
-    name: Toolchain + kernel (taroko)
+    name: Toolchain + kernel (${{ matrix.subtarget }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     defaults:
       run:
         shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - subtarget: taroko
+            config_subtarget: taroko
+            smallest_k0: 2752512
+            smallest_k0_name: V2801RGW 2688k
+          - subtarget: taroko-sfp
+            config_subtarget: taroko_sfp
+            smallest_k0: 2293760
+            smallest_k0_name: F6005 2240k
     steps:
       - name: Maximize disk space
         run: |
@@ -127,7 +144,9 @@ jobs:
 
       # The toolchain is the expensive part (~40 min cold).  Cache it
       # keyed on its own sources and the target config: a hit skips the
-      # build, a miss rebuilds from scratch.
+      # build, a miss rebuilds from scratch.  Both RLX subtargets produce
+      # an identical toolchain (same arch, same CFLAGS), so the key is
+      # shared and either matrix leg can populate it.
       - name: Cache toolchain
         id: cache-tc
         uses: actions/cache@v4
@@ -137,8 +156,9 @@ jobs:
             staging_dir/toolchain-*
             build_dir/host
             build_dir/toolchain-*
-          key: tc-taroko-${{ runner.os }}-${{ hashFiles('toolchain/**', 'tools/**', 'include/toolchain-build.mk', 'target/linux/realtek-luna/taroko/target.mk') }}
+          key: tc-rlx-${{ runner.os }}-${{ hashFiles('toolchain/**', 'tools/**', 'include/toolchain-build.mk', 'target/linux/realtek-luna/taroko/target.mk') }}
           restore-keys: |
+            tc-rlx-${{ runner.os }}-
             tc-taroko-${{ runner.os }}-
 
       - name: Update and install feeds
@@ -146,11 +166,11 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Generate .config for realtek-luna/taroko
+      - name: Generate .config for realtek-luna/${{ matrix.subtarget }}
         run: |
           cat > .config <<'EOF'
           CONFIG_TARGET_realtek_luna=y
-          CONFIG_TARGET_realtek_luna_taroko=y
+          CONFIG_TARGET_realtek_luna_${{ matrix.config_subtarget }}=y
           CONFIG_TARGET_MULTI_PROFILE=y
           CONFIG_TARGET_ALL_PROFILES=y
           CONFIG_TARGET_PER_DEVICE_ROOTFS=y
@@ -318,14 +338,12 @@ jobs:
           usize=0
           [ -z "$uimage" ] || usize=$(stat -c %s "$uimage" 2>/dev/null || echo 0)
 
-          # Smallest kernel partition across all taroko boards:
-          # F6005 / X100DG: k0 = 2240k = 2293760 bytes
-          smallest_k0=2293760
+          smallest_k0=${{ matrix.smallest_k0 }}
 
           warnings=$(grep -c "warning:" /tmp/kernel-build.log 2>/dev/null || true)
 
           {
-            echo "### Kernel build — realtek-luna / taroko (RLX/Lexra)"
+            echo "### Kernel build — realtek-luna / ${{ matrix.subtarget }} (RLX/Lexra)"
             echo
             echo "| | |"
             echo "|---|---:|"
@@ -334,14 +352,14 @@ jobs:
             echo "| vmlinux | ${vmsize} bytes |"
             if [ "$usize" -gt 0 ]; then
               echo "| uImage | ${usize} bytes |"
-              echo "| smallest k0 (F6005) | ${smallest_k0} bytes |"
+              echo "| smallest k0 (${{ matrix.smallest_k0_name }}) | ${smallest_k0} bytes |"
               spare=$((smallest_k0 - usize))
               echo "| spare | ${spare} bytes |"
             fi
             echo "| compiler warnings | ${warnings} |"
             echo "| ISA audit (trap insns) | **passed** |"
             echo
-            echo "RLX/Lexra mitigations in \`taroko/target.mk\`:"
+            echo "RLX/Lexra mitigations in \`${{ matrix.subtarget }}/target.mk\`:"
             echo '```'
             echo "-fno-schedule-insns2  Lexra MDU erratum: load in div/mult shadow corrupts HI/LO"
             echo "-mfix-rlx             branch delay slot + three-operand mul erratum"
@@ -387,19 +405,19 @@ jobs:
       - name: Collect firmware artifacts
         run: |
           mkdir -p firmware
-          cp -v bin/targets/realtek-luna/taroko/*-initramfs-*.bin firmware/ 2>/dev/null || true
-          cp -v bin/targets/realtek-luna/taroko/*-kernel.bin firmware/ 2>/dev/null || true
-          cp -v bin/targets/realtek-luna/taroko/*-rootfs.bin firmware/ 2>/dev/null || true
-          cp -v bin/targets/realtek-luna/taroko/*-sysupgrade.bin firmware/ 2>/dev/null || true
-          cp -v bin/targets/realtek-luna/taroko/*-factory.bin firmware/ 2>/dev/null || true
-          cp -v bin/targets/realtek-luna/taroko/sha256sums firmware/ 2>/dev/null || true
-          cp -v bin/targets/realtek-luna/taroko/profiles.json firmware/ 2>/dev/null || true
+          cp -v bin/targets/realtek-luna/${{ matrix.subtarget }}/*-initramfs-*.bin firmware/ 2>/dev/null || true
+          cp -v bin/targets/realtek-luna/${{ matrix.subtarget }}/*-kernel.bin firmware/ 2>/dev/null || true
+          cp -v bin/targets/realtek-luna/${{ matrix.subtarget }}/*-rootfs.bin firmware/ 2>/dev/null || true
+          cp -v bin/targets/realtek-luna/${{ matrix.subtarget }}/*-sysupgrade.bin firmware/ 2>/dev/null || true
+          cp -v bin/targets/realtek-luna/${{ matrix.subtarget }}/*-factory.bin firmware/ 2>/dev/null || true
+          cp -v bin/targets/realtek-luna/${{ matrix.subtarget }}/sha256sums firmware/ 2>/dev/null || true
+          cp -v bin/targets/realtek-luna/${{ matrix.subtarget }}/profiles.json firmware/ 2>/dev/null || true
           ls -lh firmware/
 
       - name: Upload firmware
         uses: actions/upload-artifact@v4
         with:
-          name: realtek-luna-taroko-firmware-${{ github.sha }}
+          name: realtek-luna-${{ matrix.subtarget }}-firmware-${{ github.sha }}
           path: firmware/
           retention-days: 30
           if-no-files-found: warn
@@ -408,7 +426,7 @@ jobs:
         if: steps.firmware-build.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
-          name: build-log-${{ github.sha }}
+          name: build-log-${{ matrix.subtarget }}-${{ github.sha }}
           path: |
             /tmp/kernel-build.log
             build.log
@@ -422,10 +440,16 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download firmware
+      - name: Download taroko firmware
         uses: actions/download-artifact@v4
         with:
           name: realtek-luna-taroko-firmware-${{ github.sha }}
+          path: firmware/
+
+      - name: Download taroko-sfp firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: realtek-luna-taroko-sfp-firmware-${{ github.sha }}
           path: firmware/
 
       - name: Create release

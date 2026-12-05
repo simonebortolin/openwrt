@@ -1,0 +1,42 @@
+#
+# Single-port Realtek Luna GPON ONU (subtarget taroko-sfp).
+#
+# Topology: one copper Ethernet jack (the CPU GMAC, eth0) for LAN, one GPON
+# datapath (gpon0) for WAN.  The ONU routes + NATs between them (firewall
+# lan->wan zone forwarding + masq).  Same as taroko but without the dual-jack
+# / per-port VLAN discussion — there is only one jack.
+
+config interface 'loopback'
+	option device 'lo'
+	option proto 'static'
+	option ipaddr '127.0.0.1'
+	option netmask '255.0.0.0'
+
+config globals 'globals'
+	option ula_prefix 'auto'
+
+config device
+	option name 'br-lan'
+	option type 'bridge'
+	list ports 'eth0'
+
+config interface 'lan'
+	option device 'br-lan'
+	option proto 'static'
+	option ipaddr '192.168.1.12'
+	option netmask '255.255.255.0'
+	option ip6assign '60'
+	list ip6class 'local'
+
+config interface 'wan'
+	option device 'gpon0'
+	option proto 'dhcp'
+	option keepalive '6 20'
+	option persist '1'
+	option holdoff '5'
+
+config interface 'wan6'
+	option device '@wan'
+	option proto 'dhcpv6'
+	option reqaddress 'try'
+	option reqprefix 'auto'
