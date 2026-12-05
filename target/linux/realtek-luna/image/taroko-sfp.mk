@@ -13,11 +13,11 @@ define Device/zte_f6005
   SOC := rtl9601d
   # CIG dual-bank on 16 MiB SPI-NOR: Image A (0x200000–0x900000, 7 MiB), Image B preserved.
   # 32 MB of RAM cannot unpack a 10 MB initramfs (same as the X100DG): phram dev loop.
-  #   k0 = 0x230000 (2240k) at 0x200000, r0 = 0x4b0000 (4800k) at 0x430000, the 128k crashlog at 0x8e0000.
+  #   k0 = 0x2c0000 (2816k) at 0x200000, r0 = 0x420000 (4224k) at 0x4c0000, the 128k crashlog at 0x8e0000.
   # The CIG bootloader (CIG_bu.en_V3.09.15) expects cramfs at the active image offset;
   # bring-up is TFTP + bootm, so the cramfs wrapper is not yet needed.
-  KERNEL_SIZE := $(call flash_kernel_size,2240k)
-  IMAGE_SIZE := 4800k
+  KERNEL_SIZE := $(call flash_kernel_size,2816k)
+  IMAGE_SIZE := 4224k
   IMAGES := kernel.bin rootfs.bin sysupgrade.bin
   IMAGE/kernel.bin := append-kernel | check-size $$(KERNEL_SIZE)
   IMAGE/rootfs.bin := append-rootfs | check-size
@@ -40,9 +40,9 @@ define Device/hsgq_x100dg
   SOC := rtl9601d
   # 32 MB of RAM cannot unpack a 10 MB initramfs: the dev loop boots the squashfs pair from RAM
   # through phram. The same pair is its flash image: one bank over both of the vendor's 8 MiB,
-  #   k0 = 0x230000 (2240k) at 0x80000, r0 = 0x530000 (5312k) at 0x2b0000, the 128k crashlog at 0x7e0000.
-  KERNEL_SIZE := $(call flash_kernel_size,2240k)
-  IMAGE_SIZE := 5312k
+  #   k0 = 0x2c0000 (2816k) at 0x80000, r0 = 0x4a0000 (4736k) at 0x340000, the 128k crashlog at 0x7e0000.
+  KERNEL_SIZE := $(call flash_kernel_size,2816k)
+  IMAGE_SIZE := 4736k
   IMAGES := kernel.bin rootfs.bin sysupgrade.bin
   IMAGE/kernel.bin := append-kernel | check-size $$(KERNEL_SIZE)
   IMAGE/rootfs.bin := append-rootfs | check-size

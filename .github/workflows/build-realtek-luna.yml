@@ -118,8 +118,8 @@ jobs:
             smallest_k0_name: V2801RGW 2688k
           - subtarget: taroko-sfp
             config_subtarget: taroko_sfp
-            smallest_k0: 2293760
-            smallest_k0_name: F6005 2240k
+            smallest_k0: 2883584
+            smallest_k0_name: F6005 2816k
     steps:
       - name: Maximize disk space
         run: |
