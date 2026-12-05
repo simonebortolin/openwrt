@@ -111,11 +111,11 @@
 		};
 		partition@80000 {
 			label = "k0";
-			reg = <0x080000 0x230000>;	/* 2240K kernel */
+			reg = <0x080000 0x2c0000>;	/* 2816K kernel */
 		};
-		partition@2b0000 {
+		partition@340000 {
 			label = "r0";
-			reg = <0x2b0000 0x530000>;	/* 5312K rootfs + rootfs_data */
+			reg = <0x340000 0x4a0000>;	/* 4736K rootfs + rootfs_data */
 			linux,rootfs;
 		};
 		partition@7e0000 {

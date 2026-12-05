@@ -3,7 +3,7 @@
 # Kernel-config overrides for the taroko-sfp subtarget (single-port non-WiFi
 # devices: F6005, X100DG, AFM0003).  Layered on top of the shared config-6.18.
 #
-# The goal is a kernel small enough for the 2240 KiB kernel partition on the
+# The goal is a kernel small enough for the 2816 KiB kernel partition on the
 # RTL9601D boards.  Every line here disables something the taroko (WiFi router)
 # subtarget needs but these devices do not.
 
@@ -32,3 +32,41 @@
 #
 # CONFIG_RTL9602C_FLOWOFFLOAD is not set
 # CONFIG_NET_SCHED is not set
+
+#
+# CPU frequency scaling: SFP modules and single-port ONTs run at a fixed clock.
+# Removes the cpufreq core, governors and the Luna cpufreq driver.
+#
+# CONFIG_CPU_FREQ is not set
+
+#
+# Advanced routing: single-port media converters do not need policy routing,
+# multiple FIB tables or multipath.  Disabling IP_ADVANCED_ROUTER drops
+# IP_MULTIPLE_TABLES, IP_ROUTE_MULTIPATH, FIB_RULES and LWTUNNEL.
+#
+# CONFIG_IP_ADVANCED_ROUTER is not set
+# CONFIG_LWTUNNEL is not set
+
+#
+# System V IPC: not used by the base OpenWrt userspace (procd, ubus, uhttpd,
+# dnsmasq, BusyBox ash).  Removes semaphore, message queue and shared memory.
+#
+# CONFIG_SYSVIPC is not set
+
+#
+# High-resolution timers: the 100 Hz tick (10 ms) is sufficient for SFP
+# modules.  Removes hrtimer infrastructure from the built-in kernel.
+#
+# CONFIG_HIGH_RES_TIMERS is not set
+
+#
+# Bridge VLAN filtering: the GPON driver handles VLAN tagging at the hardware
+# level; the software bridge does not need its own VLAN filtering table.
+#
+# CONFIG_BRIDGE_VLAN_FILTERING is not set
+
+#
+# Network infrastructure not needed on single-port SFP modules.
+#
+# CONFIG_NET_SWITCHDEV is not set
+# CONFIG_NET_L3_MASTER_DEV is not set

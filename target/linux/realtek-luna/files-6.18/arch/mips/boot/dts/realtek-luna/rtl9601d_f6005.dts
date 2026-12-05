@@ -116,11 +116,11 @@
 		};
 		partition@200000 {
 			label = "k0";
-			reg = <0x200000 0x230000>;	/* 2240K kernel (Image A area) */
+			reg = <0x200000 0x2c0000>;	/* 2816K kernel (Image A area) */
 		};
-		partition@430000 {
+		partition@4c0000 {
 			label = "r0";
-			reg = <0x430000 0x4b0000>;	/* 4800K rootfs + rootfs_data */
+			reg = <0x4c0000 0x420000>;	/* 4224K rootfs + rootfs_data */
 			linux,rootfs;
 		};
 		partition@8e0000 {
