@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * TP-Link XZ005-G6 (UN) V1.0 — Realtek RTL9601D (die RTL9602C).
+ * Box ONT with 2.5GBaseT via RTL8221B PHY (HSGMII), SC/APC optics
+ * with UX3320S BOSA controller.
+ * 32 MB DDR2, 4 MB SPI-NOR (XMC XM25QH32CHIG, 4K erase sectors).
+ *
+ * Clean-room: board description from observed hardware only (serial console,
+ * U-Boot printenv, OMCI MIB dump at O1, hack-gpon.org).
+ *
+ * Copyright (C) 2026 Simone Bortolin
+ */
+
+/dts-v1/;
+
+#include "rtl9602c.dtsi"
+
+/ {
+	model = "TP-Link XZ005-G6 (RTL9601D, console bring-up)";
+	compatible = "tplink,xz005-g6", "realtek,rtl9601d";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	/* 32 MB DDR2, two spans with PON packet pool holes.
+	 * Same die and RAM size as the F6005: MSTBASE_DS=0x016ff000,
+	 * MSTBASE_US=0x01eff000, confirmed identical from the F6005 live
+	 * registers (the XZ005-G6 shares the same SoC and 32 MB). */
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00000000 0x016ff000>, <0x01800000 0x006ff000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		pbo_ds: stock-reserved@16ff000 {
+			no-map;
+			reg = <0x016ff000 0x00101000>;
+		};
+
+		pbo_us: stock-reserved@1eff000 {
+			no-map;
+			reg = <0x01eff000 0x00101000>;
+		};
+	};
+
+	/* BOSA: UX3320S controller, self-managed by the GPON MAC — same
+	 * pattern as the V2801RGW and F6005.  No host laser calibration
+	 * (no RTL8290B, no GN25L95). */
+	pon-optics {
+		realtek,optics-self-managed;
+		/* GPIO pad list from the F6005 (same die, same SoC revision);
+		 * needs verification from a live register dump on this board. */
+		realtek,gpio-pads = <1 2 17 18 33 34 36 49 50>;
+	};
+
+	#include "rtl9601d_xz005g6-omci-uni.dtsi"
+};
+
+/* 32 MB RAM: same ring limit as the F6005 and X100DG (256 entries).
+ * The 2.5GBaseT PHY (RTL8221B) connects via HSGMII — the luna_eth.c
+ * rtl8221b_phy path handles its reset release. */
+&nic {
+	realtek,rx-ring-entries = <256>;
+	/* MAC offset from the F6005 (same die): needs verification with
+	 * this board's own MAC pair from its config partition. */
+	realtek,wan-mac-offset = <4>;
+};
+
+/* 4 MiB SPI-NOR, single bank.  Bismarck 3.5 + U-Boot 2011.12.NA;
+ * bootm 0x94078000 loads the kernel from flash offset 0x78000 (k0).
+ *
+ * k0 = 1 MiB: the current OpenWrt kernel (~2.6 MiB compressed) far exceeds
+ * this budget.  Bring-up is TFTP + bootm (initramfs in RAM only); a
+ * persistent install would need a repartitioned flash layout. */
+&spi_nor {
+	reg = <0x14000000 0x400000>, <0x18001200 0x10>;
+	erase-size = <0x1000>;
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "boot";
+			reg = <0x000000 0x040000>;	/* 256K Bismarck + U-Boot */
+			read-only;
+		};
+		partition@40000 {
+			label = "env";
+			reg = <0x040000 0x002000>;	/* 8K U-Boot env */
+			read-only;
+		};
+		partition@42000 {
+			label = "env2";
+			reg = <0x042000 0x002000>;	/* 8K U-Boot env (redundant) */
+			read-only;
+		};
+		partition@44000 {
+			label = "config";
+			reg = <0x044000 0x034000>;	/* 208K config (jffs2) */
+			read-only;
+		};
+		partition@78000 {
+			label = "k0";
+			reg = <0x078000 0x100000>;	/* 1024K kernel */
+		};
+		partition@178000 {
+			label = "r0";
+			reg = <0x178000 0x268000>;	/* 2464K rootfs */
+			linux,rootfs;
+		};
+		partition@3e0000 {
+			label = "misc";
+			reg = <0x3e0000 0x020000>;	/* 128K */
+		};
+	};
+};
+
+/* US then DS, as luna_gpon reads them. */
+&gpon {
+	memory-region = <&pbo_us>, <&pbo_ds>;
+	/* LED indices not yet determined from the stock firmware;
+	 * the PON, LOS, POWER and LAN panel LEDs exist on the PCB
+	 * but their Luna SDK indices need a live board_led dump. */
+};

@@ -52,6 +52,28 @@ define Device/hsgq_x100dg
 endef
 TARGET_DEVICES += hsgq_x100dg
 
+define Device/tplink_xz005-g6
+  DEVICE_VENDOR := TP-Link
+  DEVICE_MODEL := XZ005-G6
+  DEVICE_DTS := rtl9601d_xz005g6
+  DEVICE_DTS_DIR := $(DTS_DIR)/realtek-luna
+  SOC := rtl9601d
+  # 4 MiB SPI-NOR, single bank, 4K erase sectors:
+  #   k0 = 0x100000 (1024k) at 0x078000, r0 = 0x268000 (2464k) at 0x178000, 128k misc at 0x3E0000.
+  # The kernel (~2.6 MiB compressed) far exceeds the 1 MiB k0 partition;
+  # only initramfs (TFTP + bootm from RAM) works — squashfs images will fail check-size.
+  KERNEL_SIZE := $(call flash_kernel_size,1024k)
+  IMAGE_SIZE := 2464k
+  IMAGES := kernel.bin rootfs.bin sysupgrade.bin
+  IMAGE/kernel.bin := append-kernel | check-size $$(KERNEL_SIZE)
+  IMAGE/rootfs.bin := append-rootfs | check-size
+  IMAGE/sysupgrade.bin := append-rootfs | pad-rootfs | check-size | sysupgrade-tar rootfs=$$$$@ | append-metadata
+  # No WiFi.  Box ONT with 2.5GBaseT (RTL8221B PHY on HSGMII).
+  # gpon-provision: its SN, MAC and identity live in the config partition.
+  DEVICE_PACKAGES := -iw gpon-provision
+endef
+TARGET_DEVICES += tplink_xz005-g6
+
 define Device/technicolor_afm0003
   DEVICE_VENDOR := Technicolor
   DEVICE_MODEL := AFM0003
