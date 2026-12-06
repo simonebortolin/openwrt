@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Simone Bortolin
+/* The XZ005-G6's OMCI panel, a node of the root: its board tree and its virtual unit include it where it sits, so both declare one panel. */
+	/*
+	 * The UNI panel this board presents over OMCI, MEASURED from its own
+	 * stock firmware at O1 (MIB dump, 2026-12-06).
+	 *
+	 * ONE Ethernet UNI (2.5GBaseT via RTL8221B), ONE UNI-G, no VEIP,
+	 * no POTS.  Management capability 0 (both OMCI and non-OMCI) on
+	 * the single UNI-G.  Three IP host config data instances.
+	 *
+	 * ME 257: NumOfPriQ=128, NumOfScheduler=16, NumOfGemPort=64.
+	 * ME 277: 136 PQ instances (8 downstream + 128 upstream, 8 per T-CONT).
+	 */
+	omci-uni {
+		ethernet-uni-instances = /bits/ 16 <0x0101>;
+		ethernet-uni-ports = /bits/ 8 <1>;
+		ethernet-uni-types = /bits/ 8 <47>;
+		uni-g-instances = /bits/ 16 <0x0101>;
+		uni-g-management-capability = /bits/ 8 <0>;
+		circuit-packs = /bits/ 16 <
+			0x0101  47 1  8  0  0
+			0x0180 248 1 128 16 16>;
+		ip-host-instances = /bits/ 16 <0x0000 0x0001 0x0002>;
+		ip-host-wan-mac = /bits/ 8 <0 0 0>;
+		onu-capacity = /bits/ 16 <16 128 16 64>;
+		downstream-queue-ports = /bits/ 16 <0x0101>;
+	};
