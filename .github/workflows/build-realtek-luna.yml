@@ -112,10 +112,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - subtarget: taroko
-            config_subtarget: taroko
-            smallest_k0: 2752512
-            smallest_k0_name: V2801RGW 2688k
           - subtarget: taroko-sfp
             config_subtarget: taroko_sfp
             smallest_k0: 2883584
