@@ -57,6 +57,16 @@ define Build/cig-cramfs-factory
 		| python3 - $@
 endef
 
+# Realtek Luna U-Boot on some TP-Link boards (e.g. XZ005-G6) has a patched
+# bootm that reads the uImage magic at offset +0x200 instead of +0x0.  The
+# stock kernel partition carries a 512-byte proprietary header before the
+# standard uImage; for OpenWrt images we just prepend 512 zero bytes so that
+# bootm finds the magic at the expected offset.
+define Build/rtk-uimage-pad
+	dd if=/dev/zero bs=512 count=1 2>/dev/null | cat - $@ > $@.new
+	mv $@.new $@
+endef
+
 include $(SUBTARGET).mk
 
 $(eval $(call BuildImage))
