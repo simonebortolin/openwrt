@@ -61,7 +61,11 @@ define Device/tplink_xz005-g6
   # 4 MiB SPI-NOR, single bank, 4K erase sectors:
   #   k0 = 0x100000 (1024k) at 0x078000, r0 = 0x268000 (2464k) at 0x178000, 128k misc at 0x3E0000.
   # The kernel (~2.6 MiB compressed) far exceeds the 1 MiB k0 partition;
-  # only initramfs (TFTP + bootm from RAM) works — squashfs images will fail check-size.
+  # only initramfs (loady + bootm from RAM) works — squashfs images will fail check-size.
+  # TP-Link U-Boot bootm reads the uImage magic at offset +0x200; the 512-byte
+  # rtk-uimage-pad ensures `loady 0x80000000 && bootm 0x80000000` works.
+  KERNEL_INITRAMFS := kernel-bin | append-dtb | lzma | uImage lzma | rtk-uimage-pad
+  KERNEL := kernel-bin | append-dtb | lzma | uImage lzma | rtk-uimage-pad
   KERNEL_SIZE := $(call flash_kernel_size,1024k)
   IMAGE_SIZE := 2464k
   IMAGES := kernel.bin rootfs.bin sysupgrade.bin
