@@ -75,7 +75,7 @@
 	/* MAC offset from the F6005 (same die): needs verification with
 	 * this board's own MAC pair from its config partition. */
 	realtek,wan-mac-offset = <4>;
-	realtek,serdes-mode = <0x44>;
+	realtek,serdes-mode = <0x00>;
 	realtek,ext-phy-reset-bit = <28>;
 };
 

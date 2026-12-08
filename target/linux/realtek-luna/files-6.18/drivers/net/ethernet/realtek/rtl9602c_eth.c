@@ -102,7 +102,8 @@ MODULE_PARM_DESC(pon_vid, "VLAN of the PON port, apart from the LAN's (default 4
  * cpu-tag format/enable).  The live 9602C devmem read below is 0x4002. */
 #define CPUTAG1_LOW		0x02	/* live-stock ref ONU devmem: CPUTAG1CR = 0x4002 (the earlier 0x4070 derivation was wrong) */
 
-/* HSGMII SerDes mode register (SWCORE + 0x84): 0x44 = SGMII/HSGMII. */
+/* SerDes linemode register (SWCORE + 0x84): 0x44 = SGMII, 0x48 = fiber 1000X,
+ * 0x00 = HSGMII (stock RTL9601D reads 0x00 with lan_sds mode 5 active). */
 #define SW_SERDES_LINEMODE	0x00084
 /* RTL8221B external PHY reset: GPIO bank 1 pad enable is at SWCORE + 0x4c on
  * RTL9602C (not 0x3c as on RTL9607C); direction and data are the same. */
@@ -921,7 +922,7 @@ static unsigned int wan_mac_offset = 3;
 module_param(wan_mac_offset, uint, 0644);
 MODULE_PARM_DESC(wan_mac_offset, "WAN (gpon0) MAC = board/LAN MAC + this offset (default 3, this model)");
 
-static u32 serdes_mode;		/* 0 = no SerDes init (copper-only boards) */
+static u32 serdes_mode = ~0u;	/* ~0u = no SerDes init (copper-only boards) */
 static u32 ext_phy_reset_bit = ~0u;	/* ~0u = no external PHY reset */
 
 static void luna_chip_wan_mac(struct luna_eth *ep, u8 *out, const u8 *base)
@@ -1072,7 +1073,7 @@ static int luna_chip_sw_bringup(struct luna_eth *ep)
 
 	if (ret)
 		return ret;
-	if (serdes_mode)
+	if (serdes_mode != ~0u)
 		iowrite32(serdes_mode, ep->sw + SW_SERDES_LINEMODE);
 	if (ext_phy_reset_bit < 32)
 		rtl9602c_ext_phy_reset_release(ep, ext_phy_reset_bit);
