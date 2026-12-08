@@ -66,13 +66,17 @@
 };
 
 /* 32 MB RAM: same ring limit as the F6005 and X100DG (256 entries).
- * The 2.5GBaseT PHY (RTL8221B) connects via HSGMII — the luna_eth.c
- * rtl8221b_phy path handles its reset release. */
+ * The 2.5GBaseT PHY (RTL8221B) connects via HSGMII on the RTL9602C
+ * SerDes (SWCORE 0x84 = 0x44).  Reset is GPIO bank 1 bit 28
+ * active-low, with pad enable at SWCORE + 0x4c (not 0x3c as on
+ * the RTL9607C). */
 &nic {
 	realtek,rx-ring-entries = <256>;
 	/* MAC offset from the F6005 (same die): needs verification with
 	 * this board's own MAC pair from its config partition. */
 	realtek,wan-mac-offset = <4>;
+	realtek,serdes-mode = <0x44>;
+	realtek,ext-phy-reset-bit = <28>;
 };
 
 /* 4 MiB SPI-NOR, single bank.  Bismarck 3.5 + U-Boot 2011.12.NA;

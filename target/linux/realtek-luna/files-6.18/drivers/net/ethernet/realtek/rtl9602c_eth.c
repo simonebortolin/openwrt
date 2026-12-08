@@ -102,6 +102,14 @@ MODULE_PARM_DESC(pon_vid, "VLAN of the PON port, apart from the LAN's (default 4
  * cpu-tag format/enable).  The live 9602C devmem read below is 0x4002. */
 #define CPUTAG1_LOW		0x02	/* live-stock ref ONU devmem: CPUTAG1CR = 0x4002 (the earlier 0x4070 derivation was wrong) */
 
+/* HSGMII SerDes mode register (SWCORE + 0x84): 0x44 = SGMII/HSGMII. */
+#define SW_SERDES_LINEMODE	0x00084
+/* RTL8221B external PHY reset: GPIO bank 1 pad enable is at SWCORE + 0x4c on
+ * RTL9602C (not 0x3c as on RTL9607C); direction and data are the same. */
+#define SW_IO_GPIO_EN_B1	0x04c
+#define SOC_GPIO_B1_DIR		((void __iomem *)0xb8003324ul)
+#define SOC_GPIO_B1_DAT		((void __iomem *)0xb8003328ul)
+
 /* The switch L34 (NAPT) offload module is compiled in via this driver's TU to
  * avoid a separate Kbuild object; it carries its own header include guard. */
 #include "rtl9602c_l34.c"
@@ -913,6 +921,9 @@ static unsigned int wan_mac_offset = 3;
 module_param(wan_mac_offset, uint, 0644);
 MODULE_PARM_DESC(wan_mac_offset, "WAN (gpon0) MAC = board/LAN MAC + this offset (default 3, this model)");
 
+static u32 serdes_mode;		/* 0 = no SerDes init (copper-only boards) */
+static u32 ext_phy_reset_bit = ~0u;	/* ~0u = no external PHY reset */
+
 static void luna_chip_wan_mac(struct luna_eth *ep, u8 *out, const u8 *base)
 {
 	rtl9602c_wan_mac_add(out, base, wan_mac_offset);
@@ -920,8 +931,9 @@ static void luna_chip_wan_mac(struct luna_eth *ep, u8 *out, const u8 *base)
 
 static int luna_chip_probe(struct luna_eth *ep, struct platform_device *pdev)
 {
-	/* The board's own WAN MAC offset from its stock (X100DG: LAN+1). */
 	of_property_read_u32(pdev->dev.of_node, "realtek,wan-mac-offset", &wan_mac_offset);
+	of_property_read_u32(pdev->dev.of_node, "realtek,serdes-mode", &serdes_mode);
+	of_property_read_u32(pdev->dev.of_node, "realtek,ext-phy-reset-bit", &ext_phy_reset_bit);
 	ep->swm = &rtl9602c_sw_map;
 	return 0;
 }
@@ -1040,6 +1052,19 @@ static void luna_chip_offload_probe(struct luna_eth *ep, struct device *dev)
 	}
 }
 
+static void rtl9602c_ext_phy_reset_release(struct luna_eth *ep, unsigned int bit)
+{
+	u32 mask = BIT(bit);
+
+	iowrite32(ioread32(ep->sw + SW_IO_GPIO_EN_B1) | mask,
+		  ep->sw + SW_IO_GPIO_EN_B1);
+	writel(readl(SOC_GPIO_B1_DIR) | mask, SOC_GPIO_B1_DIR);
+	writel(readl(SOC_GPIO_B1_DAT) & ~mask, SOC_GPIO_B1_DAT);
+	msleep(10);
+	writel(readl(SOC_GPIO_B1_DAT) | mask, SOC_GPIO_B1_DAT);
+	msleep(10);
+}
+
 /* The switch core from cold, then the datapath tables the engine reads (luna_eth.c's bring-up hook). */
 static int luna_chip_sw_bringup(struct luna_eth *ep)
 {
@@ -1047,6 +1072,10 @@ static int luna_chip_sw_bringup(struct luna_eth *ep)
 
 	if (ret)
 		return ret;
+	if (serdes_mode)
+		iowrite32(serdes_mode, ep->sw + SW_SERDES_LINEMODE);
+	if (ext_phy_reset_bit < 32)
+		rtl9602c_ext_phy_reset_release(ep, ext_phy_reset_bit);
 	rtl9602c_datapath_tables_init();
 	return 0;
 }
