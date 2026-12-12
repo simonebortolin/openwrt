@@ -62,6 +62,33 @@ define Build/cig-cramfs-factory
 		| python3 - $@
 endef
 
+# CIG cramfs kernel wrapper: wraps the pipeline's kernel ($@) inside a
+# big-endian cramfs so the CIG bootloader can extract /uImage from the k0
+# partition at boot.  Used in the KERNEL pipeline for devices whose
+# bootloader reads cramfs, not bare uImage (ZTE F6005).  The CRC-32/BZIP2
+# trailer is included so the bootloader's integrity check passes.
+define Build/cig-cramfs-kernel
+	mv $@ $@.uImage
+	rm -rf $@.cramfs-root
+	mkdir -p $@.cramfs-root/etc
+	mv $@.uImage $@.cramfs-root/uImage
+	printf '%s\n' '229 1 1' '229 2 1' '229 17 1' '229 18 1' \
+		'229 33 1' '229 34 1' '229 36 1' '229 49 1' '229 50 1' \
+		> $@.cramfs-root/etc/hwInfo.cfg
+	mkfs.cramfs -N big -n UCIG $@.cramfs-root $@
+	rm -rf $@.cramfs-root
+	printf '%s\n' \
+		'import sys, struct' \
+		'd = open(sys.argv[1], "rb").read()' \
+		'c = 0xFFFFFFFF' \
+		'for b in d:' \
+		'    c ^= b << 24' \
+		'    for _ in range(8):' \
+		'        c = ((c << 1) ^ 0x04C11DB7 if c & 0x80000000 else c << 1) & 0xFFFFFFFF' \
+		'open(sys.argv[1], "ab").write(struct.pack(">I", c ^ 0xFFFFFFFF))' \
+		| python3 - $@
+endef
+
 # Realtek Luna U-Boot on some TP-Link boards (e.g. XZ005-G6) has a patched
 # bootm that reads the uImage magic at offset +0x200 instead of +0x0.  The
 # stock kernel partition carries a 512-byte proprietary header before the

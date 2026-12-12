@@ -98,11 +98,21 @@ platform_check_image() {
 		echo "Not an ONU firmware image: no sysupgrade-<board>/kernel and root."
 		return 1
 	}
-	[ "$(tar xf "$img" "$kernel" -O | dd bs=4 count=1 2>/dev/null | hexdump -v -e '1/1 "%02x"')" = 27051956 ] &&
+	local kmagic
+	kmagic=$(tar xf "$img" "$kernel" -O | dd bs=4 count=1 2>/dev/null | hexdump -v -e '1/1 "%02x"')
+	case "$kmagic" in
+	27051956)
 		tar xf "$img" "$kernel" -O | dd bs=1 skip=32 count=32 2>/dev/null | grep -qs OpenWrt || {
-		echo "The kernel is not an OpenWrt uImage."
+			echo "The kernel is not an OpenWrt uImage."
+			return 1
+		}
+		;;
+	28cd3d45) ;;
+	*)
+		echo "The kernel is not a valid firmware image."
 		return 1
-	}
+		;;
+	esac
 	for part in k0:kernel r0:root; do
 		dev=$(onu_mtd "${part%%:*}") || {
 			echo "This ONU's flash has no ${part%%:*} partition."
