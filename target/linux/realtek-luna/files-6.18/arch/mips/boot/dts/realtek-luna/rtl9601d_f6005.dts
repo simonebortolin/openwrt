@@ -65,7 +65,10 @@
 	 * pattern as the V2801RGW.  No RTL8290B or GN25L95 laser calibration. */
 	pon-optics {
 		realtek,optics-self-managed;
-		realtek,gpio-pads = <1 2 17 18 33 34 36 49 50>;
+		/* No realtek,gpio-pads: that property is a 6-word register recipe
+		 * (IO_GPIO_EN x2, DIR/DATA ABCD, DIR/DATA EFGH), not a pin list.
+		 * The hwInfo.cfg pins once put here wiped the boot loader's pinmux
+		 * and with it the RTL8226B path.  The boot loader's pads are kept. */
 	};
 
 	#include "rtl9601d_f6005-omci-uni.dtsi"

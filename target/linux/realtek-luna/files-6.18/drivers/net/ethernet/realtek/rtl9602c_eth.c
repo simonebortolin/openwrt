@@ -1051,6 +1051,12 @@ static void rtl9602c_ext_phy_reset_release(struct luna_eth *ep, unsigned int bit
 {
 	u32 mask = BIT(bit);
 
+	/* The boot loader that brought the PHY up for its own TFTP already
+	 * released it: pulsing reset now would drop the host-SerDes mode it set
+	 * over MDIO, and nothing here sets it again.  Keep the PHY as it is. */
+	if ((ioread32(ep->sw + SW_IO_GPIO_EN_B1) & mask) &&
+	    (readl(SOC_GPIO_B1_DIR) & mask) && (readl(SOC_GPIO_B1_DAT) & mask))
+		return;
 	iowrite32(ioread32(ep->sw + SW_IO_GPIO_EN_B1) | mask,
 		  ep->sw + SW_IO_GPIO_EN_B1);
 	writel(readl(SOC_GPIO_B1_DIR) | mask, SOC_GPIO_B1_DIR);
