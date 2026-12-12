@@ -72,14 +72,14 @@
 };
 
 /* 32 MB RAM: same ring limit as the X100DG (256 entries, ~600 KB).
- * The 2.5GBase-T PHY (RTL8226B-VB) connects via HSGMII on the RTL9602C
- * SerDes (SWCORE 0x84 = 0x00).  Reset is GPIO bank 1 bit 28
- * active-low — same die as the XZ005-G6 (RTL9601D). */
+ * The 2.5GBase-T PHY (RTL8226B-VB) connects via SGMII on the RTL9602C
+ * SerDes (stock lan_sds_mode = 3, SWCORE 0x84 = 0x44).  Reset is GPIO
+ * bank 1 bit 28 active-low — same die as the XZ005-G6 (RTL9601D). */
 &nic {
 	realtek,rx-ring-entries = <256>;
 	/* MAC1 5C:A4:F4:1F:6D:76, MAC2 …:7A → offset 4. */
 	realtek,wan-mac-offset = <4>;
-	realtek,serdes-mode = <0x00>;
+	realtek,serdes-mode = <0x44>;
 	realtek,ext-phy-reset-bit = <28>;
 };
 
