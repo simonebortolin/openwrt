@@ -94,6 +94,31 @@ endef
 # stock kernel partition carries a 512-byte proprietary header before the
 # standard uImage; for OpenWrt images we just prepend 512 zero bytes so that
 # bootm finds the magic at the expected offset.
+# lzma-loader wrapper for boot loaders that unpack an LZMA uImage in place
+# with too little room.  The CIG boot loader (ZTE F6005) always copies the
+# uImage to 0x80400000 and unpacks it to 0x80000000, so any kernel over
+# 4 MiB uncompressed overwrites its own source ("LZMA: uncompress or
+# overwrite error").  With `loader-kernel | uImage none` bootm only copies the
+# loader to 0x80000000.  The loader moves itself to LUNA_LOADER_ADDR (above
+# a 14.5 MB initramfs kernel and below U-Boot, which sits from about
+# 0x81A00000), unpacks the kernel to 0x80000000 and jumps to it with the
+# boot loader's a0..a3 untouched.
+LUNA_LOADER_ADDR := 0x81200000
+
+define Build/loader-kernel
+	rm -rf $@.src
+	$(MAKE) -C lzma-loader \
+		PKG_BUILD_DIR="$@.src" \
+		TARGET_DIR="$(dir $@)" LOADER_NAME="$(notdir $@)" \
+		LZMA_TEXT_START=$(LUNA_LOADER_ADDR) \
+		LOADADDR=$(KERNEL_LOADADDR) \
+		LOADER_DATA="$@" \
+		SUBTARGET=$(SUBTARGET) \
+		compile loader.bin
+	mv "$@.bin" "$@"
+	rm -rf $@.src
+endef
+
 define Build/rtk-uimage-pad
 	dd if=/dev/zero bs=512 count=1 2>/dev/null | cat - $@ > $@.new
 	mv $@.new $@

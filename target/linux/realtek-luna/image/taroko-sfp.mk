@@ -12,12 +12,16 @@ define Device/zte_f6005
   DEVICE_DTS_DIR := $(DTS_DIR)/realtek-luna
   SOC := rtl9601d
   # CIG dual-bank on 16 MiB SPI-NOR: Image A (0x200000–0x900000, 7 MiB), Image B preserved.
-  # 32 MB of RAM cannot unpack a 10 MB initramfs (same as the X100DG): phram dev loop.
   #   k0 = 0x2c0000 (2816k) at 0x200000, r0 = 0x420000 (4224k) at 0x4c0000, the 128k crashlog at 0x8e0000.
   # The CIG bootloader (CIG_bu.en_V3.09.15) mounts a cramfs named "UCIG" at the
   # active image offset and bootm's /uImage from it.  cig-cramfs-kernel wraps the
   # compressed kernel so k0 carries a valid cramfs the bootloader can read.
-  KERNEL := kernel-bin | append-dtb | lzma | uImage lzma | cig-cramfs-kernel
+  # It always copies that uImage to 0x80400000 and unpacks to 0x80000000: our
+  # kernels (9.4 MB, 14.5 MB with initramfs) would overwrite their own source,
+  # so both carry the lzma-loader (see Build/loader-kernel).  The RAM route
+  # (tftpboot 0x80400000 or 0x81000000 + bootm) runs the same loader.
+  KERNEL_INITRAMFS := kernel-bin | append-dtb | lzma | loader-kernel | uImage none
+  KERNEL := kernel-bin | append-dtb | lzma | loader-kernel | uImage none | cig-cramfs-kernel
   KERNEL_SIZE := $(call flash_kernel_size,2816k)
   IMAGE_SIZE := 4224k
   IMAGES := kernel.bin rootfs.bin sysupgrade.bin
