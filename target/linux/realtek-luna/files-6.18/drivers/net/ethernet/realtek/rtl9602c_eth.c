@@ -169,6 +169,9 @@ struct luna_eth_chip_state {
 #endif
 };
 
+static u32 serdes_mode = ~0u;	/* ~0u = no SerDes init (copper-only boards) */
+static u32 ext_phy_reset_bit = ~0u;	/* ~0u = no external PHY reset */
+
 #ifdef CONFIG_GPON_FLOW_OFFLOAD
 static void luna_chip_wan_rx_mode(struct net_device *ndev);
 #define LUNA_CHIP_WAN_RX_MODE luna_chip_wan_rx_mode
@@ -897,9 +900,6 @@ static int luna_chip_port_gate__locked(struct luna_eth *ep, unsigned int port, b
 static unsigned int wan_mac_offset = 3;
 module_param(wan_mac_offset, uint, 0644);
 MODULE_PARM_DESC(wan_mac_offset, "WAN (gpon0) MAC = board/LAN MAC + this offset (default 3, this model)");
-
-static u32 serdes_mode = ~0u;	/* ~0u = no SerDes init (copper-only boards) */
-static u32 ext_phy_reset_bit = ~0u;	/* ~0u = no external PHY reset */
 
 static void luna_chip_wan_mac(struct luna_eth *ep, u8 *out, const u8 *base)
 {
