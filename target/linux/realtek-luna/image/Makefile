@@ -38,11 +38,16 @@ flash_kernel_size = $(if $(CONFIG_KERNEL_MEM_ALLOC_PROFILING)$(CONFIG_KERNEL_SLU
 # big-endian cramfs named "UCIG" (the stock CIG firmware container format).
 # The CIG U-Boot validates a CRC-32/BZIP2 (poly 0x04C11DB7) stored as the
 # last 4 bytes (big-endian) of the image; without it the web UI rejects the
-# file. Algorithm from hack-gpon/hack-gpon-private cig_f6005_unlock/crc.c.
+# file.  The stock `supgrade` FTP-upgrade command also mounts the cramfs and
+# reads /etc/hwInfo.cfg before writing; a stub file satisfies the check.
+# Algorithm from hack-gpon/hack-gpon-private cig_f6005_unlock/crc.c.
 define Build/cig-cramfs-factory
 	rm -rf $@.cramfs-root
-	mkdir -p $@.cramfs-root/bootimg
+	mkdir -p $@.cramfs-root/bootimg $@.cramfs-root/etc
 	cp $(KDIR)/tmp/$(KERNEL_INITRAMFS_IMAGE) $@.cramfs-root/uImage
+	printf '%s\n' '229 1 1' '229 2 1' '229 17 1' '229 18 1' \
+		'229 33 1' '229 34 1' '229 36 1' '229 49 1' '229 50 1' \
+		> $@.cramfs-root/etc/hwInfo.cfg
 	mkfs.cramfs -N big -n UCIG $@.cramfs-root $@
 	rm -rf $@.cramfs-root
 	printf '%s\n' \
