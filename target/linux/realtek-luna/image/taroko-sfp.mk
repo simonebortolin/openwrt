@@ -83,23 +83,29 @@ define Device/tplink_xz005-g6
   DEVICE_DTS := rtl9601d_xz005g6
   DEVICE_DTS_DIR := $(DTS_DIR)/realtek-luna
   SOC := rtl9601d
-  # 4 MiB SPI-NOR, single bank, 4K erase sectors:
-  #   k0 = 0x100000 (1024k) at 0x078000, r0 = 0x268000 (2464k) at 0x178000, 128k misc at 0x3E0000.
-  # The kernel (~2.6 MiB compressed) far exceeds the 1 MiB k0 partition;
-  # only initramfs (loady + bootm from RAM) works — squashfs images will fail check-size.
+  # 4 MiB SPI-NOR, single bank, 4K erase sectors.  The stock 1 MiB k0 cannot
+  # hold the ~2.05 MiB kernel, so OpenWrt moves the k0/r0 boundary inside the
+  # same span (0x078000-0x3E0000, 3488k), boot/env/config/misc untouched:
+  #   k0 = 0x210000 (2112k) at 0x078000, r0 = 0x158000 (1376k) at 0x288000.
+  # U-Boot needs no change for it: its bootm runs the uImage in place from
+  # flash (0x94078000) and takes the length from the uImage header.
   # TP-Link U-Boot bootm reads the uImage magic at offset +0x200; the 512-byte
   # rtk-uimage-pad ensures `loady 0x80000000 && bootm 0x80000000` works.
   KERNEL_INITRAMFS := kernel-bin | append-dtb | lzma | uImage lzma | rtk-uimage-pad
   KERNEL := kernel-bin | append-dtb | lzma | uImage lzma | rtk-uimage-pad
-  KERNEL_SIZE := $(call flash_kernel_size,1024k)
-  IMAGE_SIZE := 2464k
+  KERNEL_SIZE := $(call flash_kernel_size,2112k)
+  IMAGE_SIZE := 1376k
   IMAGES := kernel.bin rootfs.bin sysupgrade.bin
   IMAGE/kernel.bin := append-kernel | check-size $$(KERNEL_SIZE)
   IMAGE/rootfs.bin := append-rootfs | check-size
   IMAGE/sysupgrade.bin := append-rootfs | pad-rootfs | check-size | sysupgrade-tar rootfs=$$$$@ | append-metadata
   # No WiFi.  Box ONT with 2.5GBaseT (RTL8221B PHY on HSGMII).
   # gpon-provision: its SN, MAC and identity live in the config partition.
-  DEVICE_PACKAGES := -iw gpon-provision
+  # Every KiB of r0 left is the settings overlay, so no on-device package
+  # manager (apk and the mbedtls it alone pulls in, ~0.9 MiB unpacked) and
+  # no HTTP(S) fetcher: this board is upgraded with whole images only.
+  DEVICE_PACKAGES := -iw gpon-provision -apk-mbedtls -uclient-fetch \
+	-libustream-mbedtls
 endef
 TARGET_DEVICES += tplink_xz005-g6
 

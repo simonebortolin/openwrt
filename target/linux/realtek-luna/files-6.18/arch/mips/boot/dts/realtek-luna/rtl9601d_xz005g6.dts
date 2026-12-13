@@ -88,9 +88,11 @@
 /* 4 MiB SPI-NOR, single bank.  Bismarck 3.5 + U-Boot 2011.12.NA;
  * bootm 0x94078000 loads the kernel from flash offset 0x78000 (k0).
  *
- * k0 = 1 MiB: the current OpenWrt kernel (~2.6 MiB compressed) far exceeds
- * this budget.  Bring-up is TFTP + bootm (initramfs in RAM only); a
- * persistent install would need a repartitioned flash layout. */
+ * The stock k0 is 1 MiB, the OpenWrt kernel ~2.05 MiB: OpenWrt moves the
+ * k0/r0 boundary within the stock k0+r0 span (0x078000-0x3e0000).  U-Boot
+ * is unaffected, bootm takes the kernel length from the uImage header.
+ * Stock firmware no longer fits once this is written: going back means
+ * restoring a full flash dump. */
 &spi_nor {
 	reg = <0x14000000 0x400000>, <0x18001200 0x10>;
 	erase-size = <0x1000>;
@@ -123,11 +125,11 @@
 		};
 		partition@78000 {
 			label = "k0";
-			reg = <0x078000 0x100000>;	/* 1024K kernel */
+			reg = <0x078000 0x210000>;	/* 2112K kernel */
 		};
-		partition@178000 {
+		partition@288000 {
 			label = "r0";
-			reg = <0x178000 0x268000>;	/* 2464K rootfs */
+			reg = <0x288000 0x158000>;	/* 1376K rootfs + rootfs_data */
 			linux,rootfs;
 		};
 		partition@3e0000 {

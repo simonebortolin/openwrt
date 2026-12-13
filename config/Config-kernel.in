@@ -748,10 +748,12 @@ config KERNEL_IO_URING
 
 config KERNEL_FHANDLE
 	bool "Compile the kernel with support for fhandle syscalls"
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y if !SMALL_FLASH
 
 config KERNEL_FANOTIFY
 	bool "Compile the kernel with modern file notification support"
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y if !SMALL_FLASH
 
 config KERNEL_BLK_DEV_BSG
@@ -1640,6 +1642,7 @@ endif
 
 config KERNEL_NAMESPACES
 	bool "Enable kernel namespaces"
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y if !SMALL_FLASH
 
 if KERNEL_NAMESPACES
@@ -1700,12 +1703,14 @@ config KERNEL_POSIX_MQUEUE
 
 config KERNEL_SECCOMP_FILTER
 	bool
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y if !SMALL_FLASH
 
 config KERNEL_SECCOMP
 	bool "Enable seccomp support"
 		depends on !(TARGET_uml)
 		select KERNEL_SECCOMP_FILTER
+		default n if TARGET_realtek_luna_taroko_sfp
 		default y if !SMALL_FLASH
 		help
 		  Build kernel with support for seccomp.
@@ -1783,6 +1788,7 @@ endif
 
 config KERNEL_NET_L3_MASTER_DEV
 	bool "L3 Master device support"
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y if !SMALL_FLASH
 	help
 	  This module provides glue between core networking code and device
@@ -1842,6 +1848,7 @@ endif
 
 config KERNEL_NF_CONNTRACK_TIMEOUT
 	bool "Per-connection connection tracking timeout"
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y if !SMALL_FLASH
 	help
 	   Select this option to enable support for per-connection conntrack timeouts.
