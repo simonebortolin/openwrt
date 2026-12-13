@@ -34,7 +34,9 @@ define Device/zte_f6005-common
   ARTIFACT/factory.bin := cig-cramfs-factory | check-size 7340032 | cig-bootm-limit
   # No WiFi; the 2.5GBase-T PHY (RTL8226B-VB) needs luna_eth.c's HiSGMII path.
   # gpon-provision: its SN, MAC and identity live in the config partition.
-  DEVICE_PACKAGES := -iw gpon-provision
+  # The factory kernel has to stay under 4 MiB (see Build/cig-bootm-limit):
+  # no CA bundle (~120 KB compressed) and no ujail/seccomp (~40 KB).
+  DEVICE_PACKAGES := -iw -ca-bundle -procd-ujail -procd-seccomp gpon-provision
   SUPPORTED_DEVICES := zte,f6005
 endef
 
