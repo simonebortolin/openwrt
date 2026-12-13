@@ -60,10 +60,10 @@
 # CONFIG_HIGH_RES_TIMERS is not set
 
 #
-# Bridge VLAN filtering: the GPON driver handles VLAN tagging at the hardware
-# level; the software bridge does not need its own VLAN filtering table.
+# CONFIG_BRIDGE_VLAN_FILTERING stays on (from config-6.18): netifd always
+# sends IFLA_BR_VLAN_FILTERING when it creates a bridge, and without this
+# option the kernel answers -EOPNOTSUPP, so br-lan is never created.
 #
-# CONFIG_BRIDGE_VLAN_FILTERING is not set
 
 #
 # Network infrastructure not needed on single-port SFP modules.

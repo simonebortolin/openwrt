@@ -11,6 +11,7 @@
  */
 
 #include <linux/init.h>
+#include <linux/kernel.h>
 #include <linux/io.h>
 #include <linux/string.h>
 
@@ -48,12 +49,29 @@ void luna_mark(char c)
 	prom_putchar(']');
 }
 
+/* The CIG boot loader (ZTE F6005, Nokia G-010G) describes ITS OWN layout on a flash boot:
+ * "root=/dev/mtdblock2 mtdparts=sflash:...(ImageA)... rootfstype=cramfs". Our partitions are
+ * the DT's, and mtdblock2 is not our root: those three words are dropped, so the root comes
+ * from the DT layout (the "rootfs" split, CONFIG_MTD_ROOTFS_ROOT_DEV). Only when the vector
+ * carries the CIG mtdparts, so no other boot loader loses an argument. */
+static bool __init prom_cig_word(const char *w, size_t len)
+{
+	static const char *const drop[] = { "root=", "rootfstype=", "mtdparts=" };
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(drop); i++)
+		if (len >= strlen(drop[i]) && !strncmp(w, drop[i], strlen(drop[i])))
+			return true;
+	return false;
+}
+
 /* The bootloader enters Linux with a legacy MIPS argument vector: a0 (fw_arg0) = argc, a1 (fw_arg1)
  * = argv (KSEG-mapped char **). */
 static void __init prom_init_cmdline(void)
 {
 	int argc = (int)fw_arg0;
 	char **argv = (char **)CKSEG1ADDR(fw_arg1);
+	bool cig = false;
 	int i;
 
 	if (!argc || !argv)
@@ -62,12 +80,39 @@ static void __init prom_init_cmdline(void)
 	for (i = 0; i < argc; i++) {
 		char *arg = (char *)CKSEG1ADDR((unsigned long)argv[i]);
 
+		if (arg && strstr(arg, "mtdparts=sflash:"))
+			cig = true;
+	}
+
+	for (i = 0; i < argc; i++) {
+		char *arg = (char *)CKSEG1ADDR((unsigned long)argv[i]);
+
 		if (!arg || !*arg)
 			continue;
-		if (arcs_cmdline[0])
-			strlcat(arcs_cmdline, " ", sizeof(arcs_cmdline));
-		strlcat(arcs_cmdline, arg, sizeof(arcs_cmdline));
+		/* Word by word: one argv entry can hold several words. */
+		while (*arg) {
+			size_t len;
+
+			while (*arg == ' ')
+				arg++;
+			len = strcspn(arg, " ");
+			if (!len)
+				break;
+			if (!(cig && prom_cig_word(arg, len))) {
+				size_t n = strlen(arcs_cmdline);
+
+				if (n && n + 1 < sizeof(arcs_cmdline))
+					arcs_cmdline[n++] = ' ';
+				if (n + len < sizeof(arcs_cmdline)) {
+					memcpy(arcs_cmdline + n, arg, len);
+					arcs_cmdline[n + len] = '\0';
+				}
+			}
+			arg += len;
+		}
 	}
+	if (cig)
+		pr_info("CIG boot loader: its root=, rootfstype= and mtdparts= ignored\n");
 }
 
 #ifdef CONFIG_CPU_R3K_TLB
