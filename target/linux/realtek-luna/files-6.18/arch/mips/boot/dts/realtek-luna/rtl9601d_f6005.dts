@@ -111,19 +111,36 @@
 		#address-cells = <1>;
 		#size-cells = <1>;
 
+		/* 0x000000-0x080000 is the stock "Boot" (512K) of the boot
+		 * loader's mtdparts; its insides below are read from a dump of
+		 * flash 0x40000-0x200000.  0x30000-0x40000 was not in it. */
 		partition@0 {
 			label = "boot";
-			reg = <0x000000 0x030000>;	/* 192K CIG bootloader */
-			read-only;
-		};
-		partition@30000 {
-			label = "env";
-			reg = <0x030000 0x010000>;	/* 64K U-Boot env */
+			reg = <0x000000 0x040000>;	/* CIG bootloader (+ 64K unread) */
 			read-only;
 		};
 		partition@40000 {
+			/* Redundant U-Boot env: two 8K copies at +0 and +0x2000,
+			 * BOTH in the first 64K sector (CRC + flag byte).  Kept
+			 * read-only: rewriting one copy erases the other. */
+			label = "env";
+			reg = <0x040000 0x020000>;
+			read-only;
+		};
+		partition@60000 {
+			/* CIG factory record (MAC, GPON SN, vendor, ONU-G version,
+			 * equipment id), two CRC-checked copies 64K apart.  Named
+			 * "config" because that is the partition gpon-provision's
+			 * rtk_factory reads; it knows this format. */
 			label = "config";
-			reg = <0x040000 0x1c0000>;	/* factory/identity: GPON SN, MAC */
+			reg = <0x060000 0x020000>;
+			read-only;
+		};
+		partition@80000 {
+			/* The stock firmware's own JFFS2 settings (sys.cfg, ont.mib,
+			 * usercfg): the "Config 0x180000@0x80000" of its mtdparts. */
+			label = "stock-cfg";
+			reg = <0x080000 0x180000>;
 			read-only;
 		};
 		partition@200000 {

@@ -13,6 +13,12 @@ unknown,rtl9607c-unknown)
 	ubootenv_add_mtd "env" "0x0" "0x4000" "0x20000" "1"
 	ubootenv_add_mtd "env2" "0x0" "0x4000" "0x20000" "1"
 	;;
+zte,f6005)
+	# Redundant environment, 8 KiB copies at +0 and +0x2000 of ONE 64 KiB
+	# sector; the partition is read-only, so fw_printenv only.
+	ubootenv_add_mtd "env" "0x0" "0x2000" "0x10000" "1"
+	ubootenv_add_mtd "env" "0x2000" "0x2000" "0x10000" "1"
+	;;
 esac
 
 config_load ubootenv

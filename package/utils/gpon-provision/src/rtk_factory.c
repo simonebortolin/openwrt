@@ -599,6 +599,119 @@ static ssize_t part_read(const char *part, char *devpath, size_t dplen)
 }
 
 /*
+ * CIG factory block (ZTE F6005, CIG FGS202 board).  This boot loader family
+ * keeps the unit's identity in a 1.5 KiB binary record, NOT in an apmib/JFFS2
+ * MIB: two identical copies 64 KiB apart (flash 0x60000 and 0x70000 on the
+ * F6005, whose DTS names that 128 KiB "config"), each closed by a CRC-32/BZIP2
+ * (MSB-first 0x04C11DB7, init and xorout ~0) of bytes [0, 0x5fc), stored
+ * big-endian at 0x5fc.  Layout, from a dump of a real unit:
+ *   0x2a  6 B   LAN MAC (the WAN MAC, +4, follows at 0x30)
+ *   0x60  4 B   PON vendor id (ASCII)
+ *   0x64  8 B   GPON serial: the same 4 vendor bytes + 4 binary bytes
+ *   0x6c 14 B   ONU-G version (hardware version), NUL padded
+ *   0x7a 20 B   ONU2-G equipment id, NUL padded
+ * The rest (the boot loader's IP pair, an SFF-8472-like optics page at 0x200)
+ * is not read here.  A copy whose CRC fails is skipped, never half-trusted.
+ */
+#define CIG_REC_LEN	0x600
+#define CIG_REC_CRC	0x5fc
+#define CIG_COPY_STEP	0x10000
+
+static uint32_t crc32_bzip2(const uint8_t *p, size_t n)
+{
+	uint32_t c = 0xffffffffu;
+	int k;
+
+	while (n--) {
+		c ^= (uint32_t)*p++ << 24;
+		for (k = 0; k < 8; k++)
+			c = (c & 0x80000000u) ? (c << 1) ^ 0x04c11db7u : c << 1;
+	}
+	return ~c;
+}
+
+/* A NUL-padded text field: printable up to its first NUL, non-empty. */
+static int cig_text(const uint8_t *p, size_t max, char *out, size_t outlen)
+{
+	size_t i;
+
+	for (i = 0; i < max && p[i]; i++)
+		if (p[i] < 0x20 || p[i] > 0x7e)
+			return 0;
+	if (!i || i >= outlen)
+		return 0;
+	memcpy(out, p, i);
+	out[i] = '\0';
+	return 1;
+}
+
+static const uint8_t *cig_record(const uint8_t *buf, size_t len)
+{
+	size_t off;
+	int i;
+
+	for (off = 0; off + CIG_REC_LEN <= len && off <= CIG_COPY_STEP; off += CIG_COPY_STEP) {
+		const uint8_t *h = buf + off;
+		uint32_t want = (uint32_t)h[CIG_REC_CRC] << 24 | (uint32_t)h[CIG_REC_CRC + 1] << 16 |
+				(uint32_t)h[CIG_REC_CRC + 2] << 8 | h[CIG_REC_CRC + 3];
+
+		if (crc32_bzip2(h, CIG_REC_CRC) != want)
+			continue;
+		for (i = 0; i < 4; i++)
+			if (!((h[0x60 + i] >= 'A' && h[0x60 + i] <= 'Z') ||
+			      (h[0x60 + i] >= '0' && h[0x60 + i] <= '9')))
+				break;
+		if (i < 4 || memcmp(h + 0x60, h + 0x64, 4))
+			continue;
+		return h;
+	}
+	return NULL;
+}
+
+/* One field of a valid record, NULL when the record does not carry it. */
+static const char *cig_value(const uint8_t *h, const char *verb)
+{
+	static char v[48];
+
+	if (!strcmp(verb, "mac")) {
+		const uint8_t *m = h + 0x2a;
+
+		if ((m[0] & 1) || !(m[0] | m[1] | m[2] | m[3] | m[4] | m[5]))
+			return NULL;
+		snprintf(v, sizeof v, "%02x:%02x:%02x:%02x:%02x:%02x",
+			 m[0], m[1], m[2], m[3], m[4], m[5]);
+		return v;
+	}
+	if (!strcmp(verb, "vendor_id")) {
+		memcpy(v, h + 0x60, 4);
+		v[4] = '\0';
+		return v;
+	}
+	if (!strcmp(verb, "sn")) {
+		snprintf(v, sizeof v, "%.4s%02X%02X%02X%02X", (const char *)h + 0x64,
+			 h[0x68], h[0x69], h[0x6a], h[0x6b]);
+		return v;
+	}
+	if (!strcmp(verb, "hw_ver"))
+		return cig_text(h + 0x6c, 14, v, sizeof v) ? v : NULL;
+	if (!strcmp(verb, "model"))
+		return cig_text(h + 0x7a, 20, v, sizeof v) ? v : NULL;
+	return NULL;
+}
+
+static int cig_all(const uint8_t *h)
+{
+	static const char *const verbs[] = { "mac", "sn", "vendor_id", "model", "hw_ver", NULL };
+	const char *const *vb;
+	const char *val;
+
+	for (vb = verbs; *vb; vb++)
+		if ((val = cig_value(h, *vb)))
+			printf("%s=%s\n", *vb, val);
+	return 0;
+}
+
+/*
  * optical_cal: parse the rtl8290b Europa transceiver calibration blob
  * (rtl8290b.data in the config JFFS2 partition, 4096 bytes factory-written).
  *
@@ -871,6 +984,12 @@ static int do_all(const char *part)
 	got = part_read(part, path, sizeof path);
 	if (got < 0)
 		return got == -1 ? 1 : 3;
+	{
+		const uint8_t *h = cig_record(partbuf, (size_t)got);
+
+		if (h)
+			return cig_all(h);
+	}
 	(void)jffs2_root_ino(partbuf, (uint32_t)got, "", &is_jffs2);
 	fam = jffs2_family(partbuf, (uint32_t)got);
 	if (!fam && is_jffs2) {
@@ -956,6 +1075,23 @@ int main(int argc, char **argv)
 	got = part_read(part, path, sizeof path);
 	if (got < 0)
 		return got == -1 ? 1 : 3;
+
+	/* A CIG factory record answers from itself; a field it does not carry
+	 * is "not present" (1), never a reason to scan the record as a MIB. */
+	{
+		const uint8_t *h = cig_record(partbuf, (size_t)got);
+
+		if (h) {
+			val = cig_value(h, m->verb);
+			if (!val) {
+				fprintf(stderr, "rtk_factory: %s is a CIG factory record, "
+					"which carries no '%s'\n", path, m->verb);
+				return 1;
+			}
+			printf("%s\n", val);
+			return 0;
+		}
+	}
 
 	/* ★★ A JFFS2 FAILURE AND A DIFFERENT FORMAT ARE NOT THE SAME ANSWER. They
 	 * used to share one `if (!val)`, so a CRC rejection, a truncated node and a

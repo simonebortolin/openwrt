@@ -6,7 +6,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=gpon-provision
 PKG_VERSION:=1
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_LICENSE:=GPL-2.0-or-later
 PKG_MAINTAINER:=Confiared <brule.herman@confiared.com>
 
@@ -25,6 +25,7 @@ define Package/gpon-provision/description
   GPON identity (SN/LOID/PLOAM/OMCI-OLT-mode) at early boot. One identical
   firmware image serves an entire fleet; each board self-provisions from its own
   flash. The factory partition is only ever read here, never rewritten.
+  Also reads the CIG binary factory record (ZTE F6005).
 endef
 
 define Build/Prepare
