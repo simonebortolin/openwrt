@@ -1,0 +1,49 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# ZTE F6005: the LAN must come up on its own. On build 56 it did not --
+# br-lan never appeared and eth0 stayed down until it was set by hand, with
+# the shipped /etc/config/network intact (br-lan over eth0) and the bridge
+# built into the kernel. The cause is not known yet.
+#
+# One minute after boot this saves what netifd thinks to /tmp/lan-check.txt
+# (the evidence), asks netifd once more (ifup lan), and only if that also
+# fails sets the configured address on eth0 itself, so the unit is never
+# left unreachable. Every step is logged under the tag onu-lan-check.
+
+TAG=onu-lan-check
+OUT=/tmp/lan-check.txt
+
+case "$(cat /tmp/sysinfo/board_name 2>/dev/null)" in
+zte,f6005) ;;
+*) exit 0 ;;
+esac
+
+lan_up() {
+	[ "$(ubus -S call network.interface.lan status 2>/dev/null | jsonfilter -e '@.up' 2>/dev/null)" = true ]
+}
+
+sleep 60
+lan_up && { logger -t $TAG "lan is up"; exit 0; }
+
+{
+	echo "== ifstatus lan"; ifstatus lan
+	echo "== network.device status"; ubus call network.device status
+	echo "== uci show network"; uci show network
+	echo "== ip link"; ip link
+	echo "== ip addr"; ip addr
+	echo "== logread netifd"; logread | grep -i -E 'netifd|br-lan|eth0|bridge'
+	echo "== dmesg eth"; dmesg | grep -i -E 'eth0|br-lan|bridge|rtl9602c-eth'
+} > $OUT 2>&1
+logger -t $TAG "lan is NOT up 60 s after boot: state saved to $OUT, trying ifup lan"
+
+ifup lan
+sleep 15
+lan_up && { logger -t $TAG "lan up after ifup lan"; exit 0; }
+
+addr=$(uci -q get network.lan.ipaddr)
+mask=$(uci -q get network.lan.netmask)
+[ -n "$addr" ] || addr=192.168.1.1
+ip link set eth0 up
+ip addr add "$addr/${mask:-255.255.255.0}" dev eth0 2>/dev/null
+logger -t $TAG "lan still down after ifup: $addr set on eth0 by hand (see $OUT)"
