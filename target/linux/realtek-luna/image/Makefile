@@ -41,13 +41,33 @@ flash_kernel_size = $(if $(CONFIG_KERNEL_MEM_ALLOC_PROFILING)$(CONFIG_KERNEL_SLU
 # file.  The stock `supgrade` FTP-upgrade command also mounts the cramfs and
 # reads /etc/hwInfo.cfg before writing; a stub file satisfies the check.
 # Algorithm from hack-gpon/hack-gpon-private cig_f6005_unlock/crc.c.
+#
+# Before bootm, its fsload also shows /etc/sys.info and the SWVER line of
+# /etc/sys.cfg ("Warning: Load /etc Failed!" when they are missing): stubs.
+define cig-cramfs-etc
+	printf '%s\n' '229 1 1' '229 2 1' '229 17 1' '229 18 1' \
+		'229 33 1' '229 34 1' '229 36 1' '229 49 1' '229 50 1' > $(1)/hwInfo.cfg
+	printf '%s\n' 'PRODUCT Type = sfu' 'SS  Type     = noss' 'DSP Type     = nodsp' \
+		'WIFI Type    = nowifi' 'XDSL Type    = nodsl' > $(1)/sys.info
+	printf '%s\n' 'CUSTOMER=OpenWrt' 'SWVER=OpenWrt' > $(1)/sys.cfg
+endef
+
+# The CIG fsload always puts /uImage at 0x80400000 and its bootm unpacks it
+# to 0x80000000: with over 4 MiB of data the copy runs over the uImage
+# header, bootm refuses it (overlap) and starts its "check Backup File
+# System" recovery instead.  No factory image for a kernel that cannot boot.
+define Build/cig-bootm-limit
+	@[ ! -f $@ ] || [ $$(stat -c%s $(KDIR)/tmp/$(KERNEL_INITRAMFS_IMAGE)) -le $$((4194304 + 64)) ] || { \
+		$(call ERROR_MESSAGE,    WARNING: $(KERNEL_INITRAMFS_IMAGE) has over 4 MiB of data: the CIG bootm cannot start it$(comma) no $(notdir $@)); \
+		rm -f $@; \
+	}
+endef
+
 define Build/cig-cramfs-factory
 	rm -rf $@.cramfs-root
 	mkdir -p $@.cramfs-root/bootimg $@.cramfs-root/etc
 	cp $(KDIR)/tmp/$(KERNEL_INITRAMFS_IMAGE) $@.cramfs-root/uImage
-	printf '%s\n' '229 1 1' '229 2 1' '229 17 1' '229 18 1' \
-		'229 33 1' '229 34 1' '229 36 1' '229 49 1' '229 50 1' \
-		> $@.cramfs-root/etc/hwInfo.cfg
+	$(call cig-cramfs-etc,$@.cramfs-root/etc)
 	mkfs.cramfs -N big -n UCIG $@.cramfs-root $@
 	rm -rf $@.cramfs-root
 	printf '%s\n' \
@@ -72,9 +92,7 @@ define Build/cig-cramfs-kernel
 	rm -rf $@.cramfs-root
 	mkdir -p $@.cramfs-root/etc
 	mv $@.uImage $@.cramfs-root/uImage
-	printf '%s\n' '229 1 1' '229 2 1' '229 17 1' '229 18 1' \
-		'229 33 1' '229 34 1' '229 36 1' '229 49 1' '229 50 1' \
-		> $@.cramfs-root/etc/hwInfo.cfg
+	$(call cig-cramfs-etc,$@.cramfs-root/etc)
 	mkfs.cramfs -N big -n UCIG $@.cramfs-root $@
 	rm -rf $@.cramfs-root
 	printf '%s\n' \
