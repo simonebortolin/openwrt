@@ -75,3 +75,9 @@
 # The XZ005-G6's UX3320S has no EEPROM: the host programs its per-unit table.
 #
 CONFIG_GPON_OPTIC_UX3320=y
+
+#
+# No built-in command line: the target's is "cfg80211.ieee80211_regdom=BO", and
+# this subtarget's kernel has no cfg80211. The DT and the boot loader give the rest.
+#
+# CONFIG_CMDLINE_BOOL is not set

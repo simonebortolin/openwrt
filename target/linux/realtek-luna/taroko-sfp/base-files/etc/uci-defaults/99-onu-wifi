@@ -1,0 +1,7 @@
+#!/bin/sh
+# taroko-sfp is the subtarget of the ONUs without a radio, and its kernel has no
+# WiFi stack. The target's per-board WiFi personalization (this name, in the
+# target's base-files) has nothing to set up here, and the /etc/config/wireless
+# the target ships for its WiFi boards only put a Wireless page in LuCI.
+rm -f /etc/config/wireless
+exit 0

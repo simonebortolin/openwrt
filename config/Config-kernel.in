@@ -57,6 +57,7 @@ config KERNEL_PRINTK
 
 config KERNEL_SWAP
 	bool "Support for paging of anonymous memory (swap)"
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y if !SMALL_FLASH
 
 config KERNEL_PROC_STRIPPED
@@ -737,6 +738,7 @@ config KERNEL_BPF_KPROBE_OVERRIDE
 
 config KERNEL_AIO
 	bool "Compile the kernel with asynchronous IO support"
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y if !SMALL_FLASH
 
 config KERNEL_IO_URING
@@ -805,6 +807,7 @@ config KERNEL_COREDUMP
 config KERNEL_ELF_CORE
 	bool "Enable process core dump support"
 	select KERNEL_COREDUMP
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y if !SMALL_FLASH
 
 config KERNEL_PROVE_LOCKING
@@ -886,6 +889,7 @@ config KERNEL_PRINTK_TIME
 config KERNEL_CFG80211
 	bool "WiFi configuration API (cfg80211) in the kernel"
 	depends on TARGET_realtek_luna
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 	help
 	  A board with no radio turns it off (operator: "desactivar todo lo
@@ -895,6 +899,7 @@ config KERNEL_CFG80211
 config KERNEL_MAC80211
 	bool "IEEE 802.11 stack (mac80211) in the kernel"
 	depends on TARGET_realtek_luna
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 
 config KERNEL_RTL8192EE
@@ -907,6 +912,7 @@ config KERNEL_RTL8192EE
 config KERNEL_RTL8192FE
 	bool "Realtek RTL8192FE PCIe WiFi, our rtlwifi driver"
 	depends on TARGET_realtek_luna
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 	help
 	  The X111W's and G24W's radio. A board without it turns it off (the
@@ -915,6 +921,7 @@ config KERNEL_RTL8192FE
 config KERNEL_EXTRA_FIRMWARE
 	string "Firmware files built into the kernel"
 	depends on TARGET_realtek_luna
+	default "" if TARGET_realtek_luna_taroko_sfp
 	default "rtlwifi/rtl8192fefw.bin regulatory.db regulatory.db.p7s"
 	help
 	  The radio's firmware is built in: the WiFi driver probes before a
@@ -923,6 +930,7 @@ config KERNEL_EXTRA_FIRMWARE
 config KERNEL_PCI
 	bool "PCI in the kernel"
 	depends on TARGET_realtek_luna && !TARGET_realtek_luna_virt
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 	help
 	  A board whose SoC has no PCIe port turns it off. QEMU's Malta, the virt
@@ -931,6 +939,7 @@ config KERNEL_PCI
 config KERNEL_BPF_SYSCALL
 	bool "eBPF system call (bpf())"
 	depends on TARGET_realtek_luna
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 	help
 	  A board that loads no eBPF program turns it off: kernel/bpf is 572 kB
@@ -939,12 +948,14 @@ config KERNEL_BPF_SYSCALL
 config KERNEL_BPF_JIT
 	bool "BPF JIT compiler"
 	depends on TARGET_realtek_luna
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 
 config KERNEL_LOG_BUF_SHIFT
 	int "Kernel log ring size, as 2^N bytes"
 	depends on TARGET_realtek_luna
 	range 12 25
+	default 15 if TARGET_realtek_luna_taroko_sfp
 	default 17
 	help
 	  The printk ring and its static index arrays scale together: 17 costs
@@ -953,6 +964,7 @@ config KERNEL_LOG_BUF_SHIFT
 config KERNEL_JFFS2_LZMA
 	bool "JFFS2 LZMA compression"
 	depends on TARGET_realtek_luna
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 	help
 	  Decompress only on realtek-luna (patch 204): nodes an older image wrote
@@ -1024,6 +1036,7 @@ config KERNEL_GPON_OPTIC_UX3320
 config KERNEL_SLUB_TINY
 	bool "SLUB for a minimal memory footprint"
 	depends on TARGET_realtek_luna && !KERNEL_SLUB_DEBUG
+	default y if TARGET_realtek_luna_taroko_sfp
 	help
 	  For 16-32 MB boards: no per-CPU partial lists and no slab sysfs
 	  (/sys/kernel/slab was 3764 of the X100DG's 7419 kernfs nodes).
@@ -1031,6 +1044,7 @@ config KERNEL_SLUB_TINY
 config KERNEL_SYSVIPC
 	bool "System V IPC"
 	depends on TARGET_realtek_luna
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 	help
 	  Built in by the target kernel config; a board whose layer never uses it turns it off.
@@ -1038,6 +1052,7 @@ config KERNEL_SYSVIPC
 config KERNEL_CRYPTO_CCM
 	bool "CCM (WiFi CCMP)"
 	depends on TARGET_realtek_luna
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 	help
 	  Built in by the target kernel config; a board whose layer never uses it turns it off.
@@ -1045,6 +1060,7 @@ config KERNEL_CRYPTO_CCM
 config KERNEL_CRYPTO_GCM
 	bool "GCM (WiFi GCMP)"
 	depends on TARGET_realtek_luna
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 	help
 	  Built in by the target kernel config; a board whose layer never uses it turns it off.
@@ -1052,6 +1068,7 @@ config KERNEL_CRYPTO_GCM
 config KERNEL_CRYPTO_CMAC
 	bool "CMAC (WiFi BIP)"
 	depends on TARGET_realtek_luna
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 	help
 	  Built in by the target kernel config; a board whose layer never uses it turns it off.
@@ -1059,6 +1076,7 @@ config KERNEL_CRYPTO_CMAC
 config KERNEL_CRYPTO_GHASH
 	bool "GHASH (WiFi GCMP)"
 	depends on TARGET_realtek_luna
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 	help
 	  Built in by the target kernel config; a board whose layer never uses it turns it off.
@@ -1066,6 +1084,7 @@ config KERNEL_CRYPTO_GHASH
 config KERNEL_CRYPTO_CTR
 	bool "CTR mode (WiFi CCMP/GCMP)"
 	depends on TARGET_realtek_luna
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 	help
 	  Built in by the target kernel config; a board whose layer never uses it turns it off.
@@ -1073,6 +1092,7 @@ config KERNEL_CRYPTO_CTR
 config KERNEL_NF_TABLES_ARP
 	bool "nftables arp family"
 	depends on TARGET_realtek_luna
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 	help
 	  Built in by the target kernel config; a board whose layer never uses it turns it off.
@@ -1080,6 +1100,7 @@ config KERNEL_NF_TABLES_ARP
 config KERNEL_NF_CONNTRACK_AMANDA
 	bool "Amanda conntrack helper"
 	depends on TARGET_realtek_luna
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 	help
 	  Built in by the target kernel config; a board whose layer never uses it turns it off.
@@ -1087,6 +1108,7 @@ config KERNEL_NF_CONNTRACK_AMANDA
 config KERNEL_NF_CONNTRACK_IRC
 	bool "IRC conntrack helper"
 	depends on TARGET_realtek_luna
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 	help
 	  Built in by the target kernel config; a board whose layer never uses it turns it off.
@@ -1094,6 +1116,7 @@ config KERNEL_NF_CONNTRACK_IRC
 config KERNEL_NF_CONNTRACK_NETBIOS_NS
 	bool "NetBIOS name service conntrack helper"
 	depends on TARGET_realtek_luna
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 	help
 	  Built in by the target kernel config; a board whose layer never uses it turns it off.
@@ -1101,6 +1124,7 @@ config KERNEL_NF_CONNTRACK_NETBIOS_NS
 config KERNEL_NF_CONNTRACK_SNMP
 	bool "SNMP conntrack helper"
 	depends on TARGET_realtek_luna
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 	help
 	  Built in by the target kernel config; a board whose layer never uses it turns it off.
@@ -1108,6 +1132,7 @@ config KERNEL_NF_CONNTRACK_SNMP
 config KERNEL_NF_CONNTRACK_SANE
 	bool "SANE conntrack helper"
 	depends on TARGET_realtek_luna
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y
 	help
 	  Built in by the target kernel config; a board whose layer never uses it turns it off.
@@ -1383,6 +1408,7 @@ config KERNEL_BIG_KEYS
 
 config KERNEL_CGROUPS
 	bool "Enable kernel cgroups"
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y if !SMALL_FLASH
 
 if KERNEL_CGROUPS
@@ -1658,6 +1684,7 @@ endif
 
 config KERNEL_POSIX_MQUEUE
 	bool "POSIX Message Queues"
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y if !SMALL_FLASH
 	help
 	  POSIX variant of message queues is a part of IPC. In POSIX message
@@ -1800,6 +1827,7 @@ config KERNEL_PAGE_POOL_STATS
 
 config KERNEL_MPTCP
 	bool "Multi-Path TCP support"
+	default n if TARGET_realtek_luna_taroko_sfp
 	default y if !SMALL_FLASH
 	help
 	   Select this option to enable support for Multi-Path TCP.

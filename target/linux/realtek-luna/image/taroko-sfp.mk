@@ -53,7 +53,7 @@ define Device/zte_f6005-luci
   $(Device/zte_f6005-common)
   DEVICE_VARIANT := LuCI
   DEVICE_PACKAGES += luci-app-gpon luci-base luci-mod-admin-full \
-	luci-theme-bootstrap uhttpd uhttpd-mod-ubus rpcd rpcd-mod-file
+	luci-theme-footstrap uhttpd uhttpd-mod-ubus rpcd rpcd-mod-file
 endef
 TARGET_DEVICES += zte_f6005-luci
 

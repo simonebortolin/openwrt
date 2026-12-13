@@ -1,0 +1,15 @@
+#!/bin/sh
+# luci-base ships luci.main.mediaurlbase=/luci-static/bootstrap, and a theme's own
+# uci-defaults never moves a router off the theme it has. On an image that ships
+# another theme and not bootstrap, that left LuCI pointing at a theme that is not
+# there. Point it at one that is installed.
+[ -f /etc/config/luci ] || exit 0
+cur=$(uci -q get luci.main.mediaurlbase)
+[ -n "$cur" ] && [ -d "/www$cur" ] && exit 0
+for t in footstrap bootstrap material openwrt-2020; do
+	[ -d "/www/luci-static/$t" ] || continue
+	uci set luci.main.mediaurlbase="/luci-static/$t"
+	uci commit luci
+	break
+done
+exit 0
