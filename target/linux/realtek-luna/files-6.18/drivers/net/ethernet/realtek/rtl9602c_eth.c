@@ -171,6 +171,10 @@ struct luna_eth_chip_state {
 
 static u32 serdes_mode = ~0u;	/* ~0u = no SerDes init (copper-only boards) */
 static u32 ext_phy_reset_bit = ~0u;	/* ~0u = no external PHY reset */
+/* The switch port the HSGMII SerDes feeds (~0u = none).  Port 0 on the
+ * RTL9601D: the CIG boot loader of the F6005 forces port 0, not 1, while
+ * its TFTP runs over the RTL8226B. */
+static u32 serdes_port = ~0u;
 
 #ifdef CONFIG_GPON_FLOW_OFFLOAD
 static void luna_chip_wan_rx_mode(struct net_device *ndev);
@@ -627,7 +631,7 @@ static int rtl9602c_uboot_swcore_bringup(struct luna_eth *ep)
 			bool want_down;
 			u16 v, back;
 
-			if (phy == 1 && serdes_mode != ~0u)
+			if (phy == serdes_port)
 				continue;
 			want_down = luna_uni_port_locked(phy);
 			v = bringup_bmcr[phy];
@@ -911,6 +915,7 @@ static int luna_chip_probe(struct luna_eth *ep, struct platform_device *pdev)
 	of_property_read_u32(pdev->dev.of_node, "realtek,wan-mac-offset", &wan_mac_offset);
 	of_property_read_u32(pdev->dev.of_node, "realtek,serdes-mode", &serdes_mode);
 	of_property_read_u32(pdev->dev.of_node, "realtek,ext-phy-reset-bit", &ext_phy_reset_bit);
+	of_property_read_u32(pdev->dev.of_node, "realtek,serdes-port", &serdes_port);
 	ep->swm = &rtl9602c_sw_map;
 	return 0;
 }
@@ -1077,13 +1082,13 @@ static int luna_chip_sw_bringup(struct luna_eth *ep)
 		iowrite32(serdes_mode, ep->sw + SW_SERDES_LINEMODE);
 	if (ext_phy_reset_bit < 32)
 		rtl9602c_ext_phy_reset_release(ep, ext_phy_reset_bit);
-	if (serdes_mode != ~0u) {
-		unsigned int sds_port = 1;
-
+	/* The MAC behind the SerDes has no autoneg partner: force it as the
+	 * boot loader does (FORCE_P_ABLTY 0x16, ABLTY_FORCE_MODE 0xfff). */
+	if (serdes_port < 4) {
 		iowrite32(SW_ABLTY_1G_FD_UP,
-			  ep->sw + SW_FORCE_P_ABLTY(ep, sds_port));
+			  ep->sw + SW_FORCE_P_ABLTY(ep, serdes_port));
 		iowrite32(0xfff,
-			  ep->sw + SW_ABLTY_FORCE_MODE(ep, sds_port));
+			  ep->sw + SW_ABLTY_FORCE_MODE(ep, serdes_port));
 	}
 	rtl9602c_datapath_tables_init();
 	return 0;

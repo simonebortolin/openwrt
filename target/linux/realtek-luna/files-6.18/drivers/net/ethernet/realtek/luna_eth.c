@@ -1123,7 +1123,7 @@ static void luna_cpu_host_start(struct luna_eth *ep, struct device *dev)
 	ret = eth_cpu_host_start(&ep->cpu_host);
 	if (!ret)
 		ret = devm_add_action_or_reset(dev, luna_cpu_host_release, ep);
-	if (ret)
+	if (ret && ret != -EOPNOTSUPP)	/* -EOPNOTSUPP: a kernel built without offload */
 		dev_warn(dev, "hosts behind the CPU port (WiFi) are not offloaded (%d): their downstream stays on the CPU\n",
 			 ret);
 }

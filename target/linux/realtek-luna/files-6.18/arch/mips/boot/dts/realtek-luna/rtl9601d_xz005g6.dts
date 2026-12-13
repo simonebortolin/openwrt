@@ -80,6 +80,8 @@
 	realtek,wan-mac-offset = <4>;
 	realtek,serdes-mode = <0x00>;
 	realtek,ext-phy-reset-bit = <28>;
+	/* Port 0, as on the F6005 (same die): its boot loader forces port 0. */
+	realtek,serdes-port = <0>;
 };
 
 /* 4 MiB SPI-NOR, single bank.  Bismarck 3.5 + U-Boot 2011.12.NA;

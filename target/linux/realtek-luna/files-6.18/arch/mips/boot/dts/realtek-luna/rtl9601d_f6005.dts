@@ -78,13 +78,17 @@
  * The 2.5GBase-T PHY (RTL8226B-VB) connects via HSGMII on the RTL9602C
  * SerDes (SWCORE 0x84 = 0x00).  Stock shows lan_sds_mode 3 (SGMII) when
  * connected at 1G, but the PHY is 2.5G-capable and needs HSGMII.
- * Reset is GPIO bank 1 bit 28 active-low — same die as the XZ005-G6. */
+ * Its reset line is not known: the boot loader leaves GPIO 60 alone. */
 &nic {
 	realtek,rx-ring-entries = <256>;
 	/* MAC1 5C:A4:F4:1F:6D:76, MAC2 …:7A → offset 4. */
 	realtek,wan-mac-offset = <4>;
 	realtek,serdes-mode = <0x00>;
-	realtek,ext-phy-reset-bit = <28>;
+	/* The boot loader, whose TFTP runs over the RTL8226B, forces port 0
+	 * (FORCE_P_ABLTY 0x16, ABLTY_FORCE_MODE 0xfff) and leaves port 1 alone.
+	 * It never drives GPIO 60 (bank 1 bit 28): no PHY reset is declared,
+	 * the PHY stays as the boot loader set it. */
+	realtek,serdes-port = <0>;
 };
 
 /* CIG dual-bank 16 MiB SPI-NOR.  The CIG bootloader (CIG_bu.en_V3.09.15)
