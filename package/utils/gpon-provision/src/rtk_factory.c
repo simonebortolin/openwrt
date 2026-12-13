@@ -967,6 +967,12 @@ static int do_bosa_cal(const char *part, const char *out)
 	} else if (jffs2_root_ino(partbuf, (uint32_t)got, GEN_NAME, &saw) > 0) {
 		picked = GEN_NAME;
 		general = 1;
+#ifdef RTK_FACTORY_TPLINK
+	/* TP-Link XZ005-G6: the same 1024-byte UX3320 table, under its own name
+	 * and with no checksum sidecar. */
+	} else if (jffs2_root_ino(partbuf, (uint32_t)got, "ux3320s_bob.conf", &saw) > 0) {
+		picked = "ux3320s_bob.conf";
+#endif
 	} else {
 		fprintf(stderr, "rtk_factory: no rtkbosa calibration in %s%s\n",
 			devpath, saw ? "" : " (no jffs2 nodes at all)");

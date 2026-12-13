@@ -70,3 +70,8 @@
 #
 # CONFIG_NET_SWITCHDEV is not set
 # CONFIG_NET_L3_MASTER_DEV is not set
+
+#
+# The XZ005-G6's UX3320S has no EEPROM: the host programs its per-unit table.
+#
+CONFIG_GPON_OPTIC_UX3320=y

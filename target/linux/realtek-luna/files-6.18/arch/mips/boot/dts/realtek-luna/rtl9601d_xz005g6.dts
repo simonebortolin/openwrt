@@ -52,11 +52,12 @@
 		};
 	};
 
-	/* BOSA: UX3320S controller, self-managed by the GPON MAC — same
-	 * pattern as the V2801RGW and F6005.  No host laser calibration
-	 * (no RTL8290B, no GN25L95). */
+	/* BOSA: UX3320S laser driver WITHOUT its own EEPROM (its register 0xf0
+	 * reads 0xff in this unit's table): stock calibrates it from the host at
+	 * every boot, from config's ux3320s_bob.conf (1024 bytes, the layout
+	 * ux3320_cal_logic.c programs).  So it is host-calibrated here too:
+	 * gpon_provision stages that table as rtkbosa_k.bin. */
 	pon-optics {
-		realtek,optics-self-managed;
 		/* GPIO pad list from the F6005 (same die, same SoC revision);
 		 * needs verification from a live register dump on this board. */
 		/* No realtek,gpio-pads: that property is a 6-word register recipe
@@ -104,15 +105,16 @@
 			reg = <0x000000 0x040000>;	/* 256K Bismarck + U-Boot */
 			read-only;
 		};
+		/* Writable: gpon_provision keeps this unit's identity and laser
+		 * calibration there (openwrt_* variables), so they outlive the
+		 * config and misc partitions.  4K erase: each is its own sectors. */
 		partition@40000 {
 			label = "env";
 			reg = <0x040000 0x002000>;	/* 8K U-Boot env */
-			read-only;
 		};
 		partition@42000 {
 			label = "env2";
 			reg = <0x042000 0x002000>;	/* 8K U-Boot env (redundant) */
-			read-only;
 		};
 		partition@44000 {
 			label = "config";
@@ -129,8 +131,10 @@
 			linux,rootfs;
 		};
 		partition@3e0000 {
+			/* TP-Link's own: GPON serial, vendor and equipment id. */
 			label = "misc";
 			reg = <0x3e0000 0x020000>;	/* 128K */
+			read-only;
 		};
 	};
 };

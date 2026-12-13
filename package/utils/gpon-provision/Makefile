@@ -6,7 +6,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=gpon-provision
 PKG_VERSION:=1
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 PKG_LICENSE:=GPL-2.0-or-later
 PKG_CONFIG_DEPENDS:=CONFIG_GPON_PROVISION_TPLINK
 PKG_MAINTAINER:=Confiared <brule.herman@confiared.com>
