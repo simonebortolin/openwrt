@@ -100,10 +100,10 @@ endef
 # 4 MiB uncompressed overwrites its own source ("LZMA: uncompress or
 # overwrite error").  With `loader-kernel | uImage none` bootm only copies the
 # loader to 0x80000000.  The loader moves itself to LUNA_LOADER_ADDR (above
-# a 14.5 MB initramfs kernel and below U-Boot, which sits from about
-# 0x81A00000), unpacks the kernel to 0x80000000 and jumps to it with the
-# boot loader's a0..a3 untouched.
-LUNA_LOADER_ADDR := 0x81200000
+# the initramfs kernel, 15.2 MB with its BSS before LuCI and ~2 MB more with
+# it, and below U-Boot, whose boot_params sit at 0x81ADDF10), unpacks the
+# kernel to 0x80000000 and jumps to it with the boot loader's a0..a3 untouched.
+LUNA_LOADER_ADDR := 0x81400000
 
 define Build/loader-kernel
 	rm -rf $@.src

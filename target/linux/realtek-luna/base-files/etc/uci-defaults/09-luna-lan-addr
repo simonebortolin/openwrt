@@ -105,6 +105,13 @@ unknown,rtl9607c-unknown)
 	uci -q commit network
 	logger -t luna-lan-addr "board_name=$board -> lan 192.168.1.14"
 	;;
+zte,f6005)
+	# The owner's bench: the CIG boot loader's own ipaddr (192.168.1.1, TFTP
+	# server .2), so U-Boot, OpenWrt and LuCI answer at ONE address.
+	uci -q set network.lan.ipaddr='192.168.1.1'
+	uci -q commit network
+	logger -t luna-lan-addr "board_name=$board -> lan 192.168.1.1"
+	;;
 mti,malta)
 	# A virtual unit (QEMU Malta, dev/virt/virt_onu.py): its LAN is QEMU's own user network, never the lab's,
 	# so it keeps the virt subtarget's shipped 192.168.1.11 that virt_onu forwards ssh to.

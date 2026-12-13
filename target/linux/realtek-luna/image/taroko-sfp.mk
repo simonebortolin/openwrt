@@ -34,7 +34,10 @@ define Device/zte_f6005
   ARTIFACT/factory.bin := cig-cramfs-factory | check-size 7340032
   # No WiFi; the 2.5GBase-T PHY (RTL8226B-VB) needs luna_eth.c's HiSGMII path.
   # gpon-provision: its SN, MAC and identity live in the config partition.
-  DEVICE_PACKAGES := -iw gpon-provision
+  # LuCI over plain HTTP (99-onu-http-only), the same set as the X111W minus
+  # WiFi and routing extras: it is a single-jack SFU.
+  DEVICE_PACKAGES := -iw gpon-provision luci-app-gpon luci-base luci-mod-admin-full \
+	luci-theme-bootstrap uhttpd uhttpd-mod-ubus rpcd rpcd-mod-file
 endef
 TARGET_DEVICES += zte_f6005
 

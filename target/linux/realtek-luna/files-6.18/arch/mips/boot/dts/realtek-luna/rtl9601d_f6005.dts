@@ -87,7 +87,9 @@
 	/* The boot loader, whose TFTP runs over the RTL8226B, forces port 0
 	 * (FORCE_P_ABLTY 0x16, ABLTY_FORCE_MODE 0xfff) and leaves port 1 alone.
 	 * It never drives GPIO 60 (bank 1 bit 28): no PHY reset is declared,
-	 * the PHY stays as the boot loader set it. */
+	 * the PHY stays as the boot loader set it.  GPIO 5 (bank 0 bit 5,
+	 * sysfs 517) IS wired to the RTL8226B reset, active-low: on the bench,
+	 * driving it low dropped the LAN.  Never pulse it from userspace. */
 	realtek,serdes-port = <0>;
 };
 
