@@ -602,10 +602,14 @@ static ssize_t part_read(const char *part, char *devpath, size_t dplen)
  * CIG factory block (ZTE F6005, CIG FGS202 board).  This boot loader family
  * keeps the unit's identity in a 1.5 KiB binary record, NOT in an apmib/JFFS2
  * MIB: two identical copies 64 KiB apart (flash 0x60000 and 0x70000 on the
- * F6005, whose DTS names that 128 KiB "config"), each closed by a CRC-32/BZIP2
- * (MSB-first 0x04C11DB7, init and xorout ~0) of bytes [0, 0x5fc), stored
- * big-endian at 0x5fc.  Layout, from a dump of a real unit:
- *   0x2a  6 B   LAN MAC (the WAN MAC, +4, follows at 0x30)
+ * F6005, whose DTS names that 128 KiB "config").  A copy MAY be closed by a
+ * CRC-32/BZIP2 (MSB-first 0x04C11DB7, init and xorout ~0) of bytes
+ * [0, 0x5fc), stored big-endian at 0x5fc: one re-written F6005 carries it,
+ * while a stock F6005 V6.0 and two CIG-built Nokia G-010G-P/Q leave those
+ * four bytes erased.  So: a CRC that is there must match, and a copy without
+ * one is believed only when the other copy is byte-identical.  Layout, the
+ * same on all four dumps:
+ *   0x2a  6 B   LAN MAC (the WAN MAC follows at 0x30); erased on some units
  *   0x60  4 B   PON vendor id (ASCII)
  *   0x64  8 B   GPON serial: the same 4 vendor bytes + 4 binary bytes
  *   0x6c 14 B   ONU-G version (hardware version), NUL padded
@@ -645,25 +649,39 @@ static int cig_text(const uint8_t *p, size_t max, char *out, size_t outlen)
 	return 1;
 }
 
-static const uint8_t *cig_record(const uint8_t *buf, size_t len)
+static int cig_sane(const uint8_t *h)
 {
-	size_t off;
 	int i;
 
-	for (off = 0; off + CIG_REC_LEN <= len && off <= CIG_COPY_STEP; off += CIG_COPY_STEP) {
-		const uint8_t *h = buf + off;
+	for (i = 0; i < 4; i++)
+		if (!((h[0x60 + i] >= 'A' && h[0x60 + i] <= 'Z') ||
+		      (h[0x60 + i] >= '0' && h[0x60 + i] <= '9')))
+			return 0;
+	return !memcmp(h + 0x60, h + 0x64, 4);
+}
+
+static const uint8_t *cig_record(const uint8_t *buf, size_t len)
+{
+	static const uint8_t erased[4] = { 0xff, 0xff, 0xff, 0xff };
+	const uint8_t *c[2] = { buf, buf + CIG_COPY_STEP };
+	int n = len >= CIG_COPY_STEP + CIG_REC_LEN ? 2 : len >= CIG_REC_LEN ? 1 : 0;
+	int i;
+
+	for (i = 0; i < n; i++) {
+		const uint8_t *h = c[i];
 		uint32_t want = (uint32_t)h[CIG_REC_CRC] << 24 | (uint32_t)h[CIG_REC_CRC + 1] << 16 |
 				(uint32_t)h[CIG_REC_CRC + 2] << 8 | h[CIG_REC_CRC + 3];
 
-		if (crc32_bzip2(h, CIG_REC_CRC) != want)
+		if (!cig_sane(h))
 			continue;
-		for (i = 0; i < 4; i++)
-			if (!((h[0x60 + i] >= 'A' && h[0x60 + i] <= 'Z') ||
-			      (h[0x60 + i] >= '0' && h[0x60 + i] <= '9')))
-				break;
-		if (i < 4 || memcmp(h + 0x60, h + 0x64, 4))
-			continue;
-		return h;
+		if (memcmp(h + CIG_REC_CRC, erased, 4)) {
+			if (crc32_bzip2(h, CIG_REC_CRC) == want)
+				return h;
+			continue;		/* a CRC that is there and wrong */
+		}
+		/* No CRC: only two identical copies vouch for each other. */
+		if (n == 2 && !memcmp(c[0], c[1], CIG_REC_LEN))
+			return h;
 	}
 	return NULL;
 }
