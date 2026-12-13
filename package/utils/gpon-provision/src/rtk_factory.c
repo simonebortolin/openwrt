@@ -203,6 +203,23 @@ static int rtime_expand(uint8_t *out, uint32_t dsize, const uint8_t *in, uint32_
 	return i == csize ? 0 : -1;
 }
 
+#ifdef RTK_FACTORY_TPLINK
+/*
+ * TP-Link (XZ005-G6) stores its Realtek XML files shifted: every byte +1, so
+ * "<Config Name=" reads "=Dpogjh!Obnf>".  A file that decodes to "<Config" or
+ * "<?xml" is shifted back in place; anything else is left alone.
+ */
+static void tplink_unshift(uint8_t *b, long n)
+{
+	long i;
+
+	if (n < 2 || b[0] != '<' + 1 || (b[1] != 'C' + 1 && b[1] != '?' + 1))
+		return;
+	for (i = 0; i < n; i++)
+		b[i]--;
+}
+#endif
+
 static long jffs2_read_file(const uint8_t *d, uint32_t n, const char *name)
 {
 	size_t nl = strlen(name);
@@ -346,6 +363,9 @@ static long jffs2_read_file(const uint8_t *d, uint32_t n, const char *name)
 	for (c = 0; c < flen; c++)
 		if (!covered[c])
 			return -1;
+#ifdef RTK_FACTORY_TPLINK
+	tplink_unshift(filebuf, flen);
+#endif
 	return flen;
 }
 
@@ -724,6 +744,138 @@ static int cig_all(const uint8_t *h)
 	return 0;
 }
 
+#ifdef RTK_FACTORY_TPLINK
+/*
+ * TP-Link XZ005-G6 "misc" partition.  Its Realtek config carries placeholder
+ * identity (GPON_SN RTKG..., PON_VENDOR_ID RTKG); the real one is TP-Link's,
+ * here: a header { u32 length incl. NUL, u32 0x98765432, u32 checksum, u32 0 }
+ * then the device's DslCpeConfig XML in clear (the same XML its web backup
+ * DES-encrypts), and a factory area whose 0x1b201 holds the serial as hex.
+ *   <GponAuth><GponSn val=54504C47F1F26150 />   -> sn TPLGF1F26150
+ *   <X_TP_OmciCapability> VendorId, EquipmentId, VendorProCode
+ * The XML wins over the factory area, so a clone made by a config restore is
+ * kept.  Read only: the checksum (not MD5/CRC32/sum) is never needed.
+ */
+#define TPL_MAGIC	0x98765432u
+#define TPL_FACT_SN	0x1b201
+
+static const uint8_t *tpl_xml;
+static long tpl_len;
+static ssize_t tpl_got;
+
+static int tpl_load(void)
+{
+	const char *env = getenv("RTK_FACTORY_MISC");
+	char path[256], dev[256];
+	uint32_t len;
+
+	if (tpl_xml)
+		return 1;
+	if (env && *env)
+		snprintf(path, sizeof path, "%s", env);
+	else if (mtd_path_by_name("misc", path, sizeof path))
+		return 0;
+	tpl_got = part_read(path, dev, sizeof dev);
+	if (tpl_got < 16 || be32(partbuf + 4) != TPL_MAGIC)
+		return 0;
+	len = be32(partbuf);
+	if (len < 2 || len > (uint32_t)tpl_got - 16)
+		return 0;
+	tpl_xml = partbuf + 16;
+	tpl_len = len;
+	return 1;
+}
+
+/* <Tag val=V /> or <Tag val="V" /> inside <Section>..</Section>. */
+static const char *tpl_tag(const char *section, const char *tag, char *out, size_t n)
+{
+	const uint8_t *a = tpl_xml, *e = tpl_xml + tpl_len, *v;
+	char pat[64];
+	size_t l, i;
+
+	l = snprintf(pat, sizeof pat, "<%s>", section);
+	if (!(a = memmem(a, e - a, pat, l)))
+		return NULL;
+	l = snprintf(pat, sizeof pat, "</%s>", section);
+	if ((v = memmem(a, e - a, pat, l)))
+		e = v;
+	l = snprintf(pat, sizeof pat, "<%s val=", tag);
+	if (!(v = memmem(a, e - a, pat, l)))
+		return NULL;
+	v += l;
+	if (v < e && *v == '"')
+		v++;
+	for (i = 0; v + i < e && v[i] != '"' && v[i] != ' ' && v[i] != '/' && v[i] != '>'; i++)
+		if (v[i] < 0x20 || v[i] > 0x7e || i + 1 >= n)
+			return NULL;
+	if (!i)
+		return NULL;
+	memcpy(out, v, i);
+	out[i] = '\0';
+	return out;
+}
+
+/* 16 hex digits -> 4 vendor characters + 8 hex digits. */
+static const char *tpl_sn(const char *hex, char *out)
+{
+	int i, c;
+
+	for (i = 0; i < 16; i++)
+		if (!hex[i] || !strchr("0123456789abcdefABCDEF", hex[i]))
+			return NULL;
+	if (hex[16] && hex[16] != ' ')
+		return NULL;
+	for (i = 0; i < 4; i++) {
+		sscanf(hex + 2 * i, "%2x", &c);
+		if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')))
+			return NULL;
+		out[i] = (char)c;
+	}
+	for (i = 0; i < 8; i++)
+		out[4 + i] = (char)(hex[8 + i] >= 'a' ? hex[8 + i] - 32 : hex[8 + i]);
+	out[12] = '\0';
+	return out;
+}
+
+static const char *tpl_value(const char *verb)
+{
+	static char out[64];
+	char hex[24];
+
+	if (!tpl_load())
+		return NULL;
+	if (!strcmp(verb, "sn")) {
+		if (tpl_tag("GponAuth", "GponSn", hex, sizeof hex) && tpl_sn(hex, out))
+			return out;
+		if (tpl_got >= TPL_FACT_SN + 17) {
+			memcpy(hex, partbuf + TPL_FACT_SN, 16);
+			hex[16] = '\0';
+			return tpl_sn(hex, out);
+		}
+		return NULL;
+	}
+	if (!strcmp(verb, "vendor_id"))
+		return tpl_tag("X_TP_OmciCapability", "VendorId", out, sizeof out);
+	if (!strcmp(verb, "model"))
+		return tpl_tag("X_TP_OmciCapability", "EquipmentId", out, sizeof out);
+	if (!strcmp(verb, "product_code"))
+		return tpl_tag("X_TP_OmciCapability", "VendorProCode", out, sizeof out);
+	return NULL;
+}
+
+/* After `all`'s config lines: a later line wins in the init's parser. */
+static void tpl_all(void)
+{
+	static const char *const verbs[] = { "sn", "vendor_id", "model", "product_code", NULL };
+	const char *const *vb;
+	const char *val;
+
+	for (vb = verbs; *vb; vb++)
+		if ((val = tpl_value(*vb)))
+			printf("%s=%s\n", *vb, val);
+}
+#endif
+
 /*
  * optical_cal: parse the rtl8290b Europa transceiver calibration blob
  * (rtl8290b.data in the config JFFS2 partition, 4096 bytes factory-written).
@@ -1063,8 +1215,13 @@ int main(int argc, char **argv)
 	}
 	verb = argv[a];
 
-	if (!strcmp(verb, "all"))
-		return do_all(part);
+	if (!strcmp(verb, "all")) {
+		int rc = do_all(part);
+#ifdef RTK_FACTORY_TPLINK
+		tpl_all();
+#endif
+		return rc;
+	}
 	if (!strcmp(verb, "optical_cal"))
 		return do_optical_cal(part);
 	if (!strcmp(verb, "laser_cal"))
@@ -1084,6 +1241,12 @@ int main(int argc, char **argv)
 		fprintf(stderr, "rtk_factory: unknown field '%s'\n", verb);
 		return 2;
 	}
+#ifdef RTK_FACTORY_TPLINK
+	if ((val = tpl_value(verb))) {
+		printf("%s\n", val);
+		return 0;
+	}
+#endif
 
 	got = part_read(part, path, sizeof path);
 	if (got < 0)

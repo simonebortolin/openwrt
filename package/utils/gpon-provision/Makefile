@@ -6,8 +6,9 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=gpon-provision
 PKG_VERSION:=1
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 PKG_LICENSE:=GPL-2.0-or-later
+PKG_CONFIG_DEPENDS:=CONFIG_GPON_PROVISION_TPLINK
 PKG_MAINTAINER:=Confiared <brule.herman@confiared.com>
 
 include $(INCLUDE_DIR)/package.mk
@@ -28,6 +29,16 @@ define Package/gpon-provision/description
   Also reads the CIG binary factory record (ZTE F6005).
 endef
 
+define Package/gpon-provision/config
+config GPON_PROVISION_TPLINK
+	bool "TP-Link XZ005-G6 identity (shifted XML, misc partition)"
+	depends on PACKAGE_gpon-provision
+	default y if TARGET_realtek_luna_taroko_sfp_DEVICE_tplink_xz005-g6
+	default y if TARGET_DEVICE_realtek_luna_taroko_sfp_DEVICE_tplink_xz005-g6
+	help
+	  Only the XZ005-G6 needs it; any other image leaves it out.
+endef
+
 define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)
 	$(CP) ./src/* $(PKG_BUILD_DIR)/
@@ -35,6 +46,7 @@ endef
 
 define Build/Compile
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) \
+		$(if $(CONFIG_GPON_PROVISION_TPLINK),-DRTK_FACTORY_TPLINK) \
 		-o $(PKG_BUILD_DIR)/rtk_factory $(PKG_BUILD_DIR)/rtk_factory.c -lz
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) \
 		-o $(PKG_BUILD_DIR)/gpon-capture $(PKG_BUILD_DIR)/gpon_capture.c
