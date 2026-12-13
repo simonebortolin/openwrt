@@ -32,9 +32,14 @@ json_close_object
 
 configured=0
 enabled=0
-config_load wireless
-configuration_rc=$?
-config_foreach count_radio wifi-device
+# An ONU without a radio ships no /etc/config/wireless: that is "no radio
+# configured", not a configuration that could not be read.
+configuration_rc=0
+if [ -f /etc/config/wireless ]; then
+	config_load wireless
+	configuration_rc=$?
+	config_foreach count_radio wifi-device
+fi
 json_add_object wifi
 json_add_int configuration_rc "$configuration_rc"
 json_add_int configured_radios "$configured"
@@ -51,8 +56,14 @@ done
 json_close_array
 
 json_add_array interfaces
-iw_output=$(iw dev 2>&1)
-iw_rc=$?
+# No iw (an image without WiFi) and no phy: nothing to inventory, not a failure.
+if command -v iw >/dev/null 2>&1 || [ -d /sys/class/ieee80211/phy0 ]; then
+	iw_output=$(iw dev 2>&1)
+	iw_rc=$?
+else
+	iw_output=
+	iw_rc=0
+fi
 for interface in $(printf '%s\n' "$iw_output" | awk '$1 == "Interface" { print $2 }'); do
 	case "$interface" in ''|*[!a-zA-Z0-9_.-]*) continue ;; esac
 	json_add_object ''
