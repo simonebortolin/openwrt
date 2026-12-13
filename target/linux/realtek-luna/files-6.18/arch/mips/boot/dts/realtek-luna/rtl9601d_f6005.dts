@@ -61,10 +61,16 @@
 		};
 	};
 
-	/* BOSA: CIG BOB30 (driver M02099), self-managed by the GPON MAC — same
-	 * pattern as the V2801RGW.  No RTL8290B or GN25L95 laser calibration. */
+	/* BOSA: CIG BOB30, driver IC M02099.  No RTL8290B or GN25L95 here.
+	 * The stock reaches it through apollo_i2c, which on this die runs the
+	 * SoC master on bus 1 (CONFIG 0x23008, I2C_EN bit 14) and talks to
+	 * 7-bit slave 0x4e (mdr_dbg_mod gI2CAddr 0x9c).  Register tables 2-4
+	 * are paged through reg 0x7f; table 4 is unlocked through 0x7b-0x7e.
+	 * Nothing programs it yet: "self-managed" only means no host
+	 * calibration is attempted. */
 	pon-optics {
 		realtek,optics-self-managed;
+		realtek,i2c-bus = <1>;
 		/* No realtek,gpio-pads: that property is a 6-word register recipe
 		 * (IO_GPIO_EN x2, DIR/DATA ABCD, DIR/DATA EFGH), not a pin list.
 		 * The hwInfo.cfg pins once put here wiped the boot loader's pinmux

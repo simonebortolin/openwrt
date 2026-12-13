@@ -289,8 +289,9 @@ void bosa_a2h_show(struct seq_file *s)
 /* One process worker owns the 50 ms RTL servo and the separate 60 s DDM. */
 struct delayed_work gpon_optical_work;
 
-/* Write one 8-bit register to an I2C slave via the SoC HW I2C master (bus 0). */
-static int bosa_i2c_write_raw(u8 slave, u8 reg, u8 val)
+/* Write one 8-bit register to an I2C slave via the SoC HW I2C master
+ * (bus bosa_i2c_bus).  Unguarded: also the poke 'I' raw write. */
+int bosa_i2c_write_raw(u8 slave, u8 reg, u8 val)
 {
 	u32 cfg, bus_off = bosa_i2c_bus * I2C_BUS_STRIDE;
 	int ret;

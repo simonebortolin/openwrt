@@ -480,6 +480,7 @@ u32 bosa_bias_ua(void);
 s32 bosa_tx_power_cdbm(void);
 void bosa_a2h_show(struct seq_file *s);
 int bosa_i2c_read8(u8 slave, u8 reg);
+int bosa_i2c_write_raw(u8 slave, u8 reg, u8 val);
 s32 bosa_rx_power_sff8472_cdbm(void);
 s32 bosa_vmpd_mv(u16 tap_hi);
 extern s32 bosa_vmpd_dark;

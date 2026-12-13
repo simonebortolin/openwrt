@@ -1192,11 +1192,11 @@ static int poke_set(const char *val, const struct kernel_param *kp)
 static int poke_set_locked(const char *val, const struct kernel_param *kp)
 {
 	char c = 0;
-	unsigned int off = 0, v = 0;
-	int n = sscanf(val, " %c %x %x", &c, &off, &v);
+	unsigned int off = 0, v = 0, w = 0;
+	int n = sscanf(val, " %c %x %x %x", &c, &off, &v, &w);
 
 	if (n < 2) {
-		pr_info("luna-gpon: poke usage: <g|G|p|P> <hexoff> [hexval]\n");
+		pr_info("luna-gpon: poke usage: <g|G|p|P|m|M|b|B> <hexoff> [hexval], i <slave> <reg>, I <slave> <reg> <val>, d <slave>\n");
 		return 0;
 	}
 	/* Raw writes cannot bypass the indirect-CAM owner or republish a live
@@ -1235,6 +1235,43 @@ static int poke_set_locked(const char *val, const struct kernel_param *kp)
 		bosa_write_reg(off, v);
 		pr_info("luna-gpon: poke BOSA[%#x]<=%#x ->%#x\n", off, v, bosa_read_reg(off));
 		break;
+	/* Raw I2C on the board's optics bus (realtek,i2c-bus), any slave: for
+	 * BOSA driver ICs with no register support here (F6005: M02099 at
+	 * 0x4e on bus 1).  Unlike B, nothing checks what answers. */
+	case 'i':
+		if (n < 3)
+			return -EINVAL;
+		pr_info("luna-gpon: poke I2C%u[%#x:%#x]=%d\n", bosa_i2c_bus, off & 0x7f,
+			v & 0xff, bosa_i2c_read8(off & 0x7f, v & 0xff));
+		break;
+	case 'I': {
+		int ret;
+
+		if (n < 4)
+			return -EINVAL;
+		ret = bosa_i2c_write_raw(off & 0x7f, v & 0xff, w & 0xff);
+		pr_info("luna-gpon: poke I2C%u[%#x:%#x]<=%#x (%d) ->%d\n", bosa_i2c_bus,
+			off & 0x7f, v & 0xff, w & 0xff, ret,
+			bosa_i2c_read8(off & 0x7f, v & 0xff));
+		break;
+	}
+	case 'd': {	/* dump registers 0x00-0xff of one slave, 16 per line */
+		unsigned int r, k;
+		char line[16 * 3 + 1];
+
+		for (r = 0; r < 0x100; r += 16) {
+			for (k = 0; k < 16; k++) {
+				int b = bosa_i2c_read8(off & 0x7f, r + k);
+
+				if (b < 0)
+					snprintf(line + k * 3, 4, " --");
+				else
+					snprintf(line + k * 3, 4, " %02x", b & 0xff);
+			}
+			pr_info("luna-gpon: I2C%u %02x %02x:%s\n", bosa_i2c_bus, off & 0x7f, r, line);
+		}
+		break;
+	}
 	default:
 		pr_info("luna-gpon: poke bad cmd '%c'\n", c);
 		break;
@@ -1243,7 +1280,7 @@ static int poke_set_locked(const char *val, const struct kernel_param *kp)
 }
 static const struct kernel_param_ops poke_ops = { .set = poke_set };
 module_param_cb(poke, &poke_ops, poke_buf, 0644);
-MODULE_PARM_DESC(poke, "DEV: <g|G|p|P> <hexoff> [hexval] live GTC/PON-IP reg read/write");
+MODULE_PARM_DESC(poke, "DEV: <g|G|p|P|m|M|b|B> <hexoff> [hexval] live register read/write; i/I/d raw I2C on the optics bus");
 
 /*
  * Wait (bounded) for the GPON MAC to report RST_DONE after the SerDes sequence
