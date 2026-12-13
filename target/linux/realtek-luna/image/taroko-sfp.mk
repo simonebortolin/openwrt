@@ -5,7 +5,7 @@
 # so the kernel is built WITHOUT PCI/WiFi/flow-offload and fits the smaller
 # kernel partitions (2240 KiB on RTL9601D).
 
-define Device/zte_f6005
+define Device/zte_f6005-common
   DEVICE_VENDOR := ZTE
   DEVICE_MODEL := F6005
   DEVICE_DTS := rtl9601d_f6005
@@ -34,12 +34,26 @@ define Device/zte_f6005
   ARTIFACT/factory.bin := cig-cramfs-factory | check-size 7340032
   # No WiFi; the 2.5GBase-T PHY (RTL8226B-VB) needs luna_eth.c's HiSGMII path.
   # gpon-provision: its SN, MAC and identity live in the config partition.
-  # LuCI over plain HTTP (99-onu-http-only), the same set as the X111W minus
-  # WiFi and routing extras: it is a single-jack SFU.
-  DEVICE_PACKAGES := -iw gpon-provision luci-app-gpon luci-base luci-mod-admin-full \
-	luci-theme-bootstrap uhttpd uhttpd-mod-ubus rpcd rpcd-mod-file
+  DEVICE_PACKAGES := -iw gpon-provision
+  SUPPORTED_DEVICES := zte,f6005
+endef
+
+# Two images for the same unit: about 21 MB of RAM is left for Linux, and the
+# RAM (initramfs) boot has to hold the archive and its unpacked files at once.
+define Device/zte_f6005
+  $(Device/zte_f6005-common)
 endef
 TARGET_DEVICES += zte_f6005
+
+# LuCI over plain HTTP (99-onu-http-only), the same set as the X111W minus
+# WiFi and routing extras: it is a single-jack SFU.
+define Device/zte_f6005-luci
+  $(Device/zte_f6005-common)
+  DEVICE_VARIANT := LuCI
+  DEVICE_PACKAGES += luci-app-gpon luci-base luci-mod-admin-full \
+	luci-theme-bootstrap uhttpd uhttpd-mod-ubus rpcd rpcd-mod-file
+endef
+TARGET_DEVICES += zte_f6005-luci
 
 define Device/hsgq_x100dg
   DEVICE_VENDOR := HSGQ
