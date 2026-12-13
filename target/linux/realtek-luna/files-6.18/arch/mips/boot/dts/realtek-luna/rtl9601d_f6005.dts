@@ -164,6 +164,21 @@
 	};
 };
 
+/* BOSA power enable.  The stock misc_mod.ko (MDR_TransDevGpioInit ->
+ * mdr_transBosaPwrSplL(0)) drives GPIO 13 high as an output, then waits
+ * 10 ms, on every CIG board variant including this one (major e5 minor 21).
+ * Neither the boot loader nor anything else does it: with the line left
+ * alone the BOSA is unpowered, the receiver reports LOS with fibre in and
+ * the ONU never leaves O1. */
+&gpio0 {
+	bosa-power-hog {
+		gpio-hog;
+		gpios = <13 0>;
+		output-high;
+		line-name = "bosa-power";
+	};
+};
+
 /* US then DS, as luna_gpon reads them.
  * LED mapping verified on hardware: PON (green, index 1, software-controlled),
  * LOS (red, index 2, GPON alarm events).  POWER and LAN LEDs are
