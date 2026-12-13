@@ -36,10 +36,6 @@ on:
       - 'target/linux/eth-common/**'
       - 'package/gpon/**'
       - 'package/kernel/luna-*/**'
-      - 'package/utils/gpon-provision/**'
-      - 'package/utils/luci-app-gpon/**'
-      - 'package/utils/onu-*/**'
-      - 'package/boot/uboot-tools/uboot-envtools/files/realtek-luna'
       - 'include/**'
   pull_request:
     paths:
@@ -51,10 +47,6 @@ on:
       - 'target/linux/eth-common/**'
       - 'package/gpon/**'
       - 'package/kernel/luna-*/**'
-      - 'package/utils/gpon-provision/**'
-      - 'package/utils/luci-app-gpon/**'
-      - 'package/utils/onu-*/**'
-      - 'package/boot/uboot-tools/uboot-envtools/files/realtek-luna'
       - 'include/**'
   workflow_dispatch:
 
