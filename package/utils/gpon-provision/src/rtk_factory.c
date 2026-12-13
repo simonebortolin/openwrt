@@ -606,16 +606,17 @@ static ssize_t part_read(const char *part, char *devpath, size_t dplen)
  * CRC-32/BZIP2 (MSB-first 0x04C11DB7, init and xorout ~0) of bytes
  * [0, 0x5fc), stored big-endian at 0x5fc: one re-written F6005 carries it,
  * while a stock F6005 V6.0 and two CIG-built Nokia G-010G-P/Q leave those
- * four bytes erased.  So: a CRC that is there must match, and a copy without
- * one is believed only when the other copy is byte-identical.  Layout, the
- * same on all four dumps:
+ * four bytes erased, and a vendor may well use its own checksum there.  So
+ * the CRC only RANKS the copies: one that matches wins, else the first copy
+ * whose vendor id is sane (4 alphanumerics, repeated as the serial's head)
+ * is taken.  Layout, the same on all four dumps:
  *   0x2a  6 B   LAN MAC (the WAN MAC follows at 0x30); erased on some units
  *   0x60  4 B   PON vendor id (ASCII)
  *   0x64  8 B   GPON serial: the same 4 vendor bytes + 4 binary bytes
  *   0x6c 14 B   ONU-G version (hardware version), NUL padded
  *   0x7a 20 B   ONU2-G equipment id, NUL padded
  * The rest (the boot loader's IP pair, an SFF-8472-like optics page at 0x200)
- * is not read here.  A copy whose CRC fails is skipped, never half-trusted.
+ * is not read here.
  */
 #define CIG_REC_LEN	0x600
 #define CIG_REC_CRC	0x5fc
@@ -662,7 +663,6 @@ static int cig_sane(const uint8_t *h)
 
 static const uint8_t *cig_record(const uint8_t *buf, size_t len)
 {
-	static const uint8_t erased[4] = { 0xff, 0xff, 0xff, 0xff };
 	const uint8_t *c[2] = { buf, buf + CIG_COPY_STEP };
 	int n = len >= CIG_COPY_STEP + CIG_REC_LEN ? 2 : len >= CIG_REC_LEN ? 1 : 0;
 	int i;
@@ -672,17 +672,12 @@ static const uint8_t *cig_record(const uint8_t *buf, size_t len)
 		uint32_t want = (uint32_t)h[CIG_REC_CRC] << 24 | (uint32_t)h[CIG_REC_CRC + 1] << 16 |
 				(uint32_t)h[CIG_REC_CRC + 2] << 8 | h[CIG_REC_CRC + 3];
 
-		if (!cig_sane(h))
-			continue;
-		if (memcmp(h + CIG_REC_CRC, erased, 4)) {
-			if (crc32_bzip2(h, CIG_REC_CRC) == want)
-				return h;
-			continue;		/* a CRC that is there and wrong */
-		}
-		/* No CRC: only two identical copies vouch for each other. */
-		if (n == 2 && !memcmp(c[0], c[1], CIG_REC_LEN))
+		if (cig_sane(h) && crc32_bzip2(h, CIG_REC_CRC) == want)
 			return h;
 	}
+	for (i = 0; i < n; i++)
+		if (cig_sane(c[i]))
+			return c[i];
 	return NULL;
 }
 
