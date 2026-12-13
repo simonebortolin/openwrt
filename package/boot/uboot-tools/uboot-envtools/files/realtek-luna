@@ -20,9 +20,12 @@ tplink,xz005-g6)
 	;;
 zte,f6005)
 	# Redundant environment, 8 KiB copies at +0 and +0x2000 of ONE 64 KiB
-	# sector; the partition is read-only, so fw_printenv only.
-	ubootenv_add_mtd "env" "0x0" "0x2000" "0x10000" "1"
-	ubootenv_add_mtd "env" "0x2000" "0x2000" "0x10000" "1"
+	# sector; the partition is read-only, so fw_printenv only.  fw_env
+	# refuses a copy that does not start on a "sector" of the size given
+	# here ("Environment does not start on (erase) block boundary"), so the
+	# sector is declared as 8 KiB: enough to read; a write is refused anyway.
+	ubootenv_add_mtd "env" "0x0" "0x2000" "0x2000" "1"
+	ubootenv_add_mtd "env" "0x2000" "0x2000" "0x2000" "1"
 	;;
 esac
 
