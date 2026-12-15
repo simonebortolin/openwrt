@@ -97,4 +97,10 @@ DEFAULT_PACKAGES += \
 	kmod-mtdoops \
 	onu-cwmp
 
+# taroko-sfp has no radio and no TLS client of its own: no iw, and no CA
+# bundle (~0.2 MiB unpacked) in the flash of its 4-16 MiB boards.
+ifeq ($(SUBTARGET),taroko-sfp)
+DEFAULT_PACKAGES := $(filter-out iw ca-bundle,$(DEFAULT_PACKAGES))
+endif
+
 $(eval $(call BuildTarget))

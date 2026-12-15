@@ -104,8 +104,9 @@ define Device/tplink_xz005-g6
   # Every KiB of r0 left is the settings overlay, so no on-device package
   # manager (apk and the mbedtls it alone pulls in, ~0.9 MiB unpacked) and
   # no HTTP(S) fetcher: this board is upgraded with whole images only.
+  # The libraries are named too: removing a package leaves its libraries.
   DEVICE_PACKAGES := -iw gpon-provision -apk-mbedtls -uclient-fetch \
-	-libustream-mbedtls
+	-libustream-mbedtls -libmbedtls -libuclient
 endef
 TARGET_DEVICES += tplink_xz005-g6
 
