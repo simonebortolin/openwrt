@@ -35,8 +35,10 @@ define Device/zte_f6005-common
   # No WiFi; the 2.5GBase-T PHY (RTL8226B-VB) needs luna_eth.c's HiSGMII path.
   # gpon-provision: its SN, MAC and identity live in the config partition.
   # The factory kernel has to stay under 4 MiB (see Build/cig-bootm-limit):
-  # no CA bundle (~120 KB compressed) and no ujail/seccomp (~40 KB).
-  DEVICE_PACKAGES := -iw -ca-bundle -procd-ujail -procd-seccomp gpon-provision
+  # no CA bundle (~120 KB compressed) and no ujail/seccomp (~40 KB).  Those
+  # are left out subtarget-wide now (../Makefile, config/Config-*.in), so
+  # they are not named here: see the note on tplink_xz005-g6.
+  DEVICE_PACKAGES := gpon-provision
   SUPPORTED_DEVICES := zte,f6005
 endef
 
@@ -73,7 +75,7 @@ define Device/hsgq_x100dg
   IMAGE/rootfs.bin := append-rootfs | check-size
   IMAGE/sysupgrade.bin := append-rootfs | pad-rootfs | check-size | sysupgrade-tar rootfs=$$$$@ | append-metadata
   # gpon-provision: its SN, MAC and RTL8290B laser cal come from its own config partition.
-  DEVICE_PACKAGES := -iw gpon-provision
+  DEVICE_PACKAGES := gpon-provision
 endef
 TARGET_DEVICES += hsgq_x100dg
 
@@ -104,8 +106,14 @@ define Device/tplink_xz005-g6
   # Every KiB of r0 left is the settings overlay, so no on-device package
   # manager (apk and the mbedtls it alone pulls in, ~0.9 MiB unpacked) and
   # no HTTP(S) fetcher: this board is upgraded with whole images only.
-  # The libraries are named too: removing a package leaves its libraries.
-  DEVICE_PACKAGES := -iw gpon-provision -apk-mbedtls -uclient-fetch \
+  # The libraries are named too: every installed package is in
+  # /etc/apk/world, so removing a package leaves its libraries behind.
+  # NAME ONLY PACKAGES THAT ARE INSTALLED.  All the "-pkg" entries become ONE
+  # `apk del` (include/image.mk target-dir-%), make ignores its exit status,
+  # and apk refuses the whole list on a single unknown name: build #65 asked
+  # for "-iw" after iw had left the subtarget defaults, removed nothing, and
+  # the oversized rootfs was dropped without an error.
+  DEVICE_PACKAGES := gpon-provision -apk-mbedtls -uclient-fetch \
 	-libustream-mbedtls -libmbedtls -libuclient
 endef
 TARGET_DEVICES += tplink_xz005-g6
@@ -128,6 +136,6 @@ define Device/technicolor_afm0003
   IMAGE/sysupgrade.bin := append-rootfs | pad-rootfs | check-size | sysupgrade-tar rootfs=$$$$@ | append-metadata
   # No WiFi.  SFP-module form factor (HSGMII SerDes uplink), same as X100DG.
   # Also sold as LEOX LXT-010S-H and HiSense LTE3415-SH+ (same hardware).
-  DEVICE_PACKAGES := -iw gpon-provision
+  DEVICE_PACKAGES := gpon-provision
 endef
 TARGET_DEVICES += technicolor_afm0003
