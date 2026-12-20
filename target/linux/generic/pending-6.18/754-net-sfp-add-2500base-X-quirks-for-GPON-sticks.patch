@@ -1,0 +1,79 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] net: sfp: add 2500base-X quirks for more GPON sticks
+
+These GPON ONT sticks can operate at 2500base-X (HSGMII) but report a
+1G rate in their EEPROM, so the host never selects 2500base-X:
+
+- Lantiq FALC ON sticks with a generic EEPROM, vendor "LANTIQ" (e.g. the
+  Huawei MA5671A running Peter-Pon, part number "NO_PART_NUMBER__") or
+  "Lantiq" (e.g. the stock Zyxel PMG3000-D20B): same quirk and fixup as
+  the Huawei MA5671A;
+- ODI DFP-34X-2C2 / DFP-34G-2C2 and Technicolor (Vantiva) AFM0003, Realtek RTL960x
+  sticks: same quirk and fixup as the Hisense-Leox LXT-010S-H;
+- Zyxel PMG3000-D20B: keep autoneg disabled and add 2500base-X.
+
+---
+ drivers/net/phy/sfp.c | 31 ++++++++++++++++++++++++++++++-
+ 1 file changed, 30 insertions(+), 1 deletion(-)
+
+--- a/drivers/net/phy/sfp.c
++++ b/drivers/net/phy/sfp.c
+@@ -514,6 +514,13 @@ static void sfp_quirk_disable_autoneg(co
+ 	linkmode_clear_bit(ETHTOOL_LINK_MODE_Autoneg_BIT, caps->link_modes);
+ }
+ 
++static void sfp_quirk_2500basex_disable_autoneg(const struct sfp_eeprom_id *id,
++						struct sfp_module_caps *caps)
++{
++	sfp_quirk_2500basex(id, caps);
++	sfp_quirk_disable_autoneg(id, caps);
++}
++
+ static void sfp_quirk_oem_2_5g(const struct sfp_eeprom_id *id,
+ 			       struct sfp_module_caps *caps)
+ {
+@@ -608,6 +615,22 @@ static const struct sfp_quirk sfp_quirks
+ 	SFP_QUIRK("HUAWEI", "MA5671A", sfp_quirk_2500basex,
+ 		  sfp_fixup_ignore_tx_fault_and_los),
+ 
++	// Lantiq FALC ON based GPON sticks with a generic EEPROM (e.g. the
++	// Huawei MA5671A running Peter-Pon, or the stock Zyxel PMG3000-D20B)
++	// can operate at 2500base-X, but report 1.2GBd NRZ in their EEPROM
++	SFP_QUIRK("LANTIQ", NULL, sfp_quirk_2500basex,
++		  sfp_fixup_ignore_tx_fault_and_los),
++	SFP_QUIRK("Lantiq", NULL, sfp_quirk_2500basex,
++		  sfp_fixup_ignore_tx_fault_and_los),
++
++	// ODI DFP-34X-2C2 and DFP-34G-2C2 (Realtek RTL9601D versions) can
++	// operate at 2500base-X (LAN_SDS_MODE 6), but report 1000base-X in
++	// their EEPROM
++	SFP_QUIRK("ODI", "DFP-34G-2C2", sfp_quirk_2500basex,
++		  sfp_fixup_ignore_tx_fault),
++	SFP_QUIRK("ODI", "DFP-34X-2C2", sfp_quirk_2500basex,
++		  sfp_fixup_ignore_tx_fault),
++
+ 	// Hisense LXT-010S-H is a GPON ONT SFP (sold as LEOX LXT-010S-H) that
+ 	// can operate at 2500base-X, but reports 1000BASE-LX / 1300MBd in its
+ 	// EEPROM
+@@ -632,6 +655,11 @@ static const struct sfp_quirk sfp_quirks
+ 	SFP_QUIRK("Lantech", "8330-265D", sfp_quirk_2500basex,
+ 		  sfp_fixup_ignore_los),
+ 
++	// Technicolor (Vantiva) AFM0003 is a Realtek RTL960x GPON stick that
++	// can operate at 2500base-X, but reports 1000base-X in its EEPROM
++	SFP_QUIRK("Technicolor", "AFM0003", sfp_quirk_2500basex,
++		  sfp_fixup_ignore_tx_fault),
++
+ 	SFP_QUIRK_S("UBNT", "UF-INSTANT", sfp_quirk_ubnt_uf_instant),
+ 
+ 	// Walsun HXSX-ATR[CI]-1 don't identify as copper, and use the
+@@ -674,7 +702,8 @@ static const struct sfp_quirk sfp_quirks
+ 
+ 	SFP_QUIRK_S("ZOERAX", "SFP-2.5G-T", sfp_quirk_oem_2_5g),
+ 	SFP_QUIRK_S("TP-LINK", "TL-SM410U", sfp_quirk_oem_2_5g),
+-	SFP_QUIRK("ZYXEL", "PMG3000-D20B", sfp_quirk_disable_autoneg, sfp_fixup_zyxel),
++	SFP_QUIRK("ZYXEL", "PMG3000-D20B", sfp_quirk_2500basex_disable_autoneg,
++		  sfp_fixup_zyxel),
+ };
+ 
+ static size_t sfp_strlen(const char *str, size_t maxlen)
