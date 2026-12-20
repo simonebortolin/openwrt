@@ -156,6 +156,47 @@
 			default-state = "off";
 		};
 	};
+
+	/*
+	 * The WAN SerDes (GMAC1) is shared between the RJ45 PHY and the SFP
+	 * cage through an external analog mux driven by GPIO 10.
+	 * Logical 0 (GPIO high) routes it to phy6, logical 1 (GPIO low)
+	 * routes it to the SFP cage.
+	 */
+	wan_route: mux-controller {
+		compatible = "gpio-mux";
+		#mux-control-cells = <0>;
+		mux-gpios = <&pio 10 GPIO_ACTIVE_LOW>;
+	};
+
+	wan_coord: wan-coordinator {
+		compatible = "openwrt,mii-mux-controlled";
+		mux-controls = <&wan_route>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			phy-handle = <&phy6>;
+			phy-mode = "2500base-x";
+		};
+
+		port@1 {
+			reg = <1>;
+			takes-precedence;
+			sfp = <&sfp_wan>;
+		};
+	};
+
+	sfp_wan: sfp {
+		compatible = "sff,sfp";
+		i2c-bus = <&i2c0>;
+		los-gpios = <&pio 23 GPIO_ACTIVE_HIGH>;
+		mod-def0-gpios = <&pio 57 GPIO_ACTIVE_LOW>;
+		tx-disable-gpios = <&pio 26 GPIO_ACTIVE_HIGH>;
+		/* tx-fault-gpios = <&pio 28 GPIO_ACTIVE_HIGH>; */
+		maximum-power-milliwatt = <3000>;
+	};
 };
 
 &spi0 {
@@ -205,7 +246,7 @@
 		reg = <1>;
 		label = "wan";
 		phy-mode = "2500base-x";
-		phy = <&phy6>;
+		mii-mux-handle = <&wan_coord>;
 
 		nvmem-cells = <&macaddr_factory_24 0>;
 		nvmem-cell-names = "mac-address";
@@ -237,6 +278,13 @@
 		phy6: phy@6 {
 			compatible = "ethernet-phy-ieee802.3-c45";
 			reg = <6>;
+
+			mdi {
+				connector-0 {
+					media = "BaseT";
+					pairs = <4>;
+				};
+			};
 
 			leds {
 				#address-cells = <1>;
@@ -297,6 +345,12 @@
 	};
 };
 
+&i2c0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c_pins>;
+	status = "okay";
+};
+
 &watchdog {
 	status = "okay";
 };
@@ -328,6 +382,13 @@
 		mux {
 			function = "eth";
 			groups = "switch_int", "mdc_mdio";
+		};
+	};
+
+	i2c_pins: i2c-pins {
+		mux {
+			function = "i2c";
+			groups = "i2c";
 		};
 	};
 
