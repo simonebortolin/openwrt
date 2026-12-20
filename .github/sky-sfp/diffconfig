@@ -25,3 +25,15 @@ CONFIG_PACKAGE_mii-muxd=y
 CONFIG_PACKAGE_rpcd-mod-mii-mux=y
 CONFIG_PACKAGE_luci-app-mii-mux=y
 CONFIG_PACKAGE_ethtool-full=y
+# Docker (e.g. Gitea in a container), only in the OpenWrt U-Boot layout:
+# the stock layout has a 64 MiB UBI and cannot hold it. Keep the Docker
+# data root on a USB disk (ext4), not on the router's NAND.
+CONFIG_PACKAGE_dockerd=m
+CONFIG_PACKAGE_docker=m
+CONFIG_PACKAGE_luci-app-dockerman=m
+CONFIG_PACKAGE_kmod-usb-storage=m
+CONFIG_PACKAGE_kmod-usb-storage-uas=m
+CONFIG_PACKAGE_kmod-fs-ext4=m
+CONFIG_PACKAGE_block-mount=m
+CONFIG_PACKAGE_e2fsprogs=m
+CONFIG_TARGET_DEVICE_PACKAGES_mediatek_filogic_DEVICE_zyxel_ex5601-t0-ubootmod="dockerd docker luci-app-dockerman kmod-usb-storage kmod-usb-storage-uas kmod-fs-ext4 block-mount e2fsprogs"
