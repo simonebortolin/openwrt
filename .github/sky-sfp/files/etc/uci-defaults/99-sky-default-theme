@@ -1,0 +1,9 @@
+#!/bin/sh
+# Make Footstrap the default LuCI theme on first boot.
+[ -d /www/luci-static/footstrap ] || exit 0
+uci -q batch <<-EOT
+	set luci.themes.Footstrap=/luci-static/footstrap
+	set luci.main.mediaurlbase=/luci-static/footstrap
+	commit luci
+EOT
+exit 0
