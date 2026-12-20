@@ -2,15 +2,31 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import { cursor } from 'uci';
 import * as loop from 'uloop';
-import { devices, snapshot, command } from 'mii_mux.control';
+import * as fs from 'fs';
+import { devices, snapshot, command, netdev, netdev_state } from 'mii_mux.control';
 import { config, decide } from 'mii_mux.policy';
+import { observe } from 'mii_mux.history';
 
-let state = {}, errors = {};
+let state = {}, errors = {}, saved_errors = '{}', netdevs = {};
+function save_errors() {
+	let data = sprintf('%J', errors);
+	if (data == saved_errors) return;
+	fs.mkdir('/var/run/mii-mux');
+	if (fs.writefile('/var/run/mii-mux/errors.json', data) != null) saved_errors = data;
+}
 function error_once(d, msg) {
 	if (errors[d] != msg) warn(`mii-muxd: ${d}: ${msg}\n`);
 	errors[d] = msg;
 }
+// Record route and port events for every mux, configured or not.
+function watch() {
+	for (let d in devices()) {
+		if (netdevs[d] == null) netdevs[d] = netdev(d);
+		observe(d, snapshot(d), netdev_state(netdevs[d]));
+	}
+}
 function tick() {
+	try { watch(); } catch (e) { error_once('history', e.message); }
 	let sections = {}, alive = {};
 	cursor().foreach('mii_mux', 'mux', s => {
 		sections[s.device] = sections[s.device] ? { duplicate: true } : s;
@@ -40,5 +56,9 @@ function tick() {
 	for (let d in keys(state)) if (!alive[d]) delete state[d];
 }
 let timer;
-function poll() { try { tick(); } catch (e) { error_once('service', e.message); } timer.set(1000); }
+function poll() {
+	try { tick(); } catch (e) { error_once('service', e.message); }
+	try { save_errors(); } catch (e) { }
+	timer.set(1000);
+}
 loop.init(); timer = loop.timer(1, poll); loop.run();

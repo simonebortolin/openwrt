@@ -38,6 +38,48 @@ export function snapshot(d) {
 	return s;
 }
 
+function be32(raw) {
+	if (raw == null || length(raw) < 4) return null;
+	return ((ord(raw, 0) << 24) | (ord(raw, 1) << 16) | (ord(raw, 2) << 8) | ord(raw, 3));
+}
+
+// The net device whose DT node points at this mux through mii-mux-handle.
+export function netdev(d) {
+	let ph = be32(fs.readfile(root + d + '/of_node/phandle'));
+	if (ph == null) return null;
+	for (let nd in fs.lsdir('/sys/class/net') ?? [])
+		if (be32(fs.readfile('/sys/class/net/' + nd + '/of_node/mii-mux-handle')) == ph)
+			return nd;
+	return null;
+}
+
+// The SFP cage behind one of the mux ports, by its DT phandle.
+export function sfp_device(d) {
+	let want = {};
+	for (let child in fs.lsdir(root + d + '/of_node') ?? []) {
+		let ph = be32(fs.readfile(root + d + '/of_node/' + child + '/sfp'));
+		if (ph != null) want[ph] = true;
+	}
+	let sfps = '/sys/bus/platform/drivers/sfp/';
+	for (let dev in fs.lsdir(sfps) ?? []) {
+		let ph = be32(fs.readfile(sfps + dev + '/of_node/phandle'));
+		if (ph != null && want[ph]) return dev;
+	}
+	return null;
+}
+
+export function netdev_state(nd) {
+	if (nd == null || !match(nd, /^[A-Za-z0-9_.:@-]+$/)) return null;
+	let p = '/sys/class/net/' + nd + '/', rd = f => trim(fs.readfile(p + f) ?? '');
+	let flags = +rd('flags') || 0, speed = +rd('speed');
+	return {
+		name: nd, admin_up: (flags & 1) == 1, operstate: rd('operstate'),
+		carrier: rd('carrier') == '1', speed: speed > 0 ? speed : null,
+		duplex: rd('duplex') || null,
+		rx_bytes: +rd('statistics/rx_bytes') || 0, tx_bytes: +rd('statistics/tx_bytes') || 0
+	};
+}
+
 export function command(d, value) {
 	let data = value + '\n';
 	return fs.writefile(root + d + '/requested_endpoint', data) == length(data);

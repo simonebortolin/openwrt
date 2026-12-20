@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=mii-muxd
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_LICENSE:=GPL-2.0-only
 include $(INCLUDE_DIR)/package.mk
 
@@ -35,6 +35,7 @@ define Package/mii-muxd/install
 	$(INSTALL_BIN) ./files/daemon.uc $(1)/usr/sbin/mii-muxd
 	$(INSTALL_DATA) ./files/policy.module $(1)/usr/share/ucode/mii_mux/policy.uc
 	$(INSTALL_DATA) ./files/control.module $(1)/usr/share/ucode/mii_mux/control.uc
+	$(INSTALL_DATA) ./files/history.module $(1)/usr/share/ucode/mii_mux/history.uc
 endef
 
 define Package/rpcd-mod-mii-mux/install

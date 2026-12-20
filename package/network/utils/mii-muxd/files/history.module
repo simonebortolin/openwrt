@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Recent route and port events, kept in RAM for the web interface.
+import * as fs from 'fs';
+
+const dir = '/var/run/mii-mux/';
+const keep = 30;
+let prev = {}, events = {};
+
+export function label(ports, id) {
+	let p = ports?.[id];
+	if (!p) return 'port ' + id;
+	let same = filter(keys(ports), k => ports[k].kind == p.kind);
+	let name = p.kind == 'sfp' ? 'SFP' : 'RJ45';
+	return length(same) > 1 ? name + ' ' + id : name;
+}
+
+function valid(d) {
+	return type(d) == 'string' && match(d, /^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/);
+}
+
+export function read(d) {
+	if (!valid(d)) return [];
+	let list = json(fs.readfile(dir + d + '.json') ?? '[]');
+	return type(list) == 'array' ? list : [];
+}
+
+function save(d) {
+	fs.mkdir(dir);
+	let tmp = dir + '.' + d + '.tmp';
+	if (fs.writefile(tmp, sprintf('%J', events[d])) != null)
+		fs.rename(tmp, dir + d + '.json');
+}
+
+function add(d, kind, text, extra) {
+	if (events[d] == null) events[d] = read(d);
+	let ev = { time: time(), kind, text };
+	for (let k, v in extra ?? {}) ev[k] = v;
+	push(events[d], ev);
+	while (length(events[d]) > keep) shift(events[d]);
+}
+
+// Compare with the previous sample and record what changed.
+export function observe(d, s, nd) {
+	if (!valid(d) || !s) return;
+	let p = prev[d], changed = false;
+	prev[d] = { mode: s.mode, active: '' + s.active, commanded: '' + s.commanded,
+		up: nd?.admin_up, ports: s.ports };
+	if (!p) return;
+	let note = (kind, text, extra) => { add(d, kind, text, extra); changed = true; };
+
+	if (p.up != null && nd && p.up != nd.admin_up)
+		note(nd.admin_up ? 'info' : 'warn', nd.admin_up ?
+			sprintf('Interface %s brought up', nd.name) :
+			sprintf('Interface %s brought down: no port is selected', nd.name));
+	if (p.mode != s.mode)
+		note('info', sprintf('Mode changed to %s', s.mode));
+	for (let id, port in s.ports) {
+		let o = p.ports?.[id];
+		if (!o) continue;
+		let name = label(s.ports, id);
+		if (o.available != port.available)
+			note(port.available ? 'ok' : 'warn', port.kind == 'sfp' ?
+				(port.available ? 'SFP module accepted, port available' : 'SFP port no longer available (module removed or rejected)') :
+				sprintf('%s %s', name, port.available ? 'available' : 'unavailable'), { port: id });
+		if (o.los != port.los && port.los != 'unknown' && o.los != 'unknown')
+			note(port.los == 'asserted' ? 'warn' : 'ok', port.los == 'asserted' ?
+				sprintf('%s: optical signal lost (LOS)', name) :
+				sprintf('%s: optical signal present', name), { port: id });
+		if (o.carrier != port.carrier && port.carrier != 'unknown' && o.carrier != 'unknown')
+			note(port.carrier == 'up' ? 'ok' : 'warn',
+				sprintf('%s: link %s', name, port.carrier), { port: id });
+	}
+	let active = '' + s.active;
+	if (p.active != active) {
+		if (active == '-1')
+			note('warn', 'No port selected');
+		else
+			note('switch', sprintf('Switched to %s (%s)', label(s.ports, active),
+				s.mode == 'auto' ? 'automatic' : 'requested'), { port: active });
+	}
+	if (changed) save(d);
+}
