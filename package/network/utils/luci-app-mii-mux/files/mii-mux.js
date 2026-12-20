@@ -97,7 +97,7 @@ function portState(d, id) {
 		if (st && st.tx_fault)
 			return { color: COLORS.error, text: _('Transmitter fault') };
 		if (p.los === 'asserted' || (st && st.los))
-			return { color: COLORS.wait, text: _('No optical signal') };
+			return { color: COLORS.wait, text: _('No signal (LOS)') };
 	}
 	if (active) {
 		if (nd && nd.carrier)
@@ -138,7 +138,7 @@ function alerts(d) {
 		else if (st.present && !p.available && nd && nd.admin_up)
 			out.push(['danger', _('The SFP module is inserted but the kernel did not accept it (no interface mode in common). See the system log.')]);
 		else if (st.present && (p.los === 'asserted' || st.los))
-			out.push(['warning', _('The SFP module has no optical signal: the fibre is unplugged, or the module is not registered on the network yet.')]);
+			out.push(['warning', _('The SFP module reports loss of signal (LOS): nothing is received on the line side. Check the fibre or cable and the far end; a PON stick may also not be registered yet.')]);
 		if (st.present && st.tx_fault)
 			out.push(['warning', _('The SFP module reports a transmitter fault.')]);
 	}
@@ -234,19 +234,30 @@ function kv(label, value) {
 	return value == null || value === '' ? '' : E('div', { 'class': 'mm-kv' }, [E('span', {}, label), E('strong', {}, value)]);
 }
 
-function powerBar(label, dbm, low, high) {
-	if (dbm == null) return '';
-	const lo = low != null ? low : -30, hi = high != null ? high : -5;
-	const min = Math.min(lo, dbm) - 4, max = Math.max(hi, dbm) + 4;
-	const pos = v => '%.1f%%'.format((v - min) / (max - min) * 100);
-	const good = dbm >= lo && dbm <= hi;
+function pair(r) {
+	return Array.isArray(r) && r[0] != null && r[1] != null && r[0] < r[1] ? r : null;
+}
+
+/* A reading with the range programmed in the module EEPROM: the alarm
+ * thresholds bound the bar, the warning ones (if any) the green zone.
+ * Without thresholds the value is shown as is, without judging it: the
+ * right range depends on the optics (PON, LR, SR, BiDi, ...). */
+function meter(label, value, unit, alarm, warn, digits) {
+	if (value == null) return '';
+	const a = pair(alarm), w = pair(warn) || a;
+	if (!a)
+		return kv(label, value.toFixed(digits) + ' ' + unit);
+	const min = Math.min(a[0], value), max = Math.max(a[1], value), span = (max - min) || 1;
+	const pos = v => '%.1f%%'.format((v - min) / span * 100);
+	const color = value < a[0] || value > a[1] ? COLORS.error : value < w[0] || value > w[1] ? COLORS.wait : COLORS.ok;
 	return E('div', { 'class': 'mm-power' }, [
-		E('div', { 'class': 'mm-kv' }, [E('span', {}, label), E('strong', {}, [E('span', { 'class': 'mm-dot', style: 'background:' + (good ? COLORS.ok : COLORS.error) }), '%.1f dBm'.format(dbm)])]),
-		E('div', { 'class': 'mm-bar' }, [
-			E('div', { 'class': 'mm-bar-good', style: 'left:%s;right:calc(100%% - %s)'.format(pos(lo), pos(hi)) }),
-			E('div', { 'class': 'mm-bar-mark', style: 'left:' + pos(dbm) })
+		E('div', { 'class': 'mm-kv' }, [E('span', {}, label), E('strong', {}, [E('span', { 'class': 'mm-dot', style: 'background:' + color }), value.toFixed(digits) + ' ' + unit])]),
+		E('div', { 'class': 'mm-bar', title: _('Range from the module EEPROM: alarm %s…%s %s').format(a[0], a[1], unit) }, [
+			E('div', { 'class': 'mm-bar-warn', style: 'left:%s;right:calc(100%% - %s)'.format(pos(a[0]), pos(a[1])) }),
+			E('div', { 'class': 'mm-bar-good', style: 'left:%s;right:calc(100%% - %s)'.format(pos(w[0]), pos(w[1])) }),
+			E('div', { 'class': 'mm-bar-mark', style: 'left:' + pos(value) })
 		]),
-		E('div', { 'class': 'mm-bar-scale' }, [E('span', { style: 'left:' + pos(lo) }, '%s'.format(lo)), E('span', { style: 'left:' + pos(hi) }, '%s dBm'.format(hi))])
+		E('div', { 'class': 'mm-bar-scale' }, [E('span', { style: 'left:' + pos(a[0]) }, '%s'.format(a[0])), E('span', { style: 'left:' + pos(a[1]) }, '%s %s'.format(a[1], unit))])
 	]);
 }
 
@@ -266,14 +277,15 @@ function portCard(d, id, actions) {
 				body.push(kv(_('Interface mode'), nd.speed >= 2500 ? '2500base-X' : nd.speed >= 1000 ? '1000base-X' : speedText(nd.speed)));
 			if (m.temperature != null || m.rx_power != null || m.tx_power != null) {
 				body.push(E('div', { 'class': 'mm-sep' }, _('Diagnostics')),
-					kv(_('Temperature'), m.temperature != null ? '%.1f °C'.format(m.temperature) : null),
+					meter(_('Temperature'), m.temperature, '°C', m.temp_alarm, null, 1),
 					kv(_('Voltage'), m.voltage != null ? '%.2f V'.format(m.voltage) : null),
 					kv(_('Laser bias'), m.bias != null ? '%.1f mA'.format(m.bias) : null),
-					powerBar(_('Receive power'), m.rx_power, m.rx_low, m.rx_high),
-					kv(_('Transmit power'), m.tx_power != null ? '%.1f dBm'.format(m.tx_power) : null));
+					meter(_('Receive power'), m.rx_power, 'dBm', m.rx_alarm, m.rx_warn, 1),
+					meter(_('Transmit power'), m.tx_power, 'dBm', m.tx_alarm, m.tx_warn, 1),
+					pair(m.rx_alarm) ? '' : E('p', { 'class': 'mm-note' }, _('The module does not declare its power thresholds: the right range depends on its optics.')));
 			}
 			else
-				body.push(E('p', { 'class': 'mm-note' }, _('The module does not expose diagnostics (temperature and optical power) to the router.')));
+				body.push(E('p', { 'class': 'mm-note' }, _('The module does not expose digital diagnostics to the router.')));
 		}
 		else if (ss && ss.present === false)
 			body.push(E('p', { 'class': 'mm-note' }, _('Insert an SFP module to use this port.')));
@@ -367,10 +379,12 @@ const css = `
 .mm-sep { font-size: 80%; text-transform: uppercase; letter-spacing: .05em; opacity: .6; margin: .7em 0 .2em; }
 .mm-power { margin: .3em 0 .6em; }
 .mm-bar { position: relative; height: 8px; border-radius: 4px; background: rgba(248,81,73,.35); margin: .3em 0 0; }
+.mm-bar-warn { position: absolute; top: 0; bottom: 0; background: rgba(210,153,34,.45); border-radius: 4px; }
 .mm-bar-good { position: absolute; top: 0; bottom: 0; background: rgba(63,185,80,.6); border-radius: 4px; }
 .mm-bar-mark { position: absolute; top: -4px; width: 4px; height: 16px; margin-left: -2px; border-radius: 2px; background: currentColor; }
 .mm-bar-scale { position: relative; height: 1.2em; font-size: 75%; opacity: .7; }
-.mm-bar-scale span { position: absolute; transform: translateX(-50%); }
+.mm-bar-scale span { position: absolute; white-space: nowrap; }
+.mm-bar-scale span:last-child { transform: translateX(-100%); }
 .mm-row { margin-top: .6em; display: flex; gap: .5em; flex-wrap: wrap; }
 .mm-alert { margin: .5em 0; }
 .mm-history ul { list-style: none; margin: .5em 0; padding: 0; }

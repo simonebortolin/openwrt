@@ -54,10 +54,12 @@ function sfp_module(nd) {
 		bias: num(f['Laser bias current'], 'mA'),
 		tx_power: num(f['Laser output power'], 'dBm'),
 		rx_power: num(f['Receiver signal average optical power'], 'dBm'),
-		rx_low: num(f['Laser rx power low alarm threshold'], 'dBm'),
-		rx_high: num(f['Laser rx power high alarm threshold'], 'dBm'),
-		tx_low: num(f['Laser output power low alarm threshold'], 'dBm'),
-		tx_high: num(f['Laser output power high alarm threshold'], 'dBm')
+		// Thresholds programmed in the module itself (they depend on its optics)
+		rx_alarm: [ num(f['Laser rx power low alarm threshold'], 'dBm'), num(f['Laser rx power high alarm threshold'], 'dBm') ],
+		rx_warn: [ num(f['Laser rx power low warning threshold'], 'dBm'), num(f['Laser rx power high warning threshold'], 'dBm') ],
+		tx_alarm: [ num(f['Laser output power low alarm threshold'], 'dBm'), num(f['Laser output power high alarm threshold'], 'dBm') ],
+		tx_warn: [ num(f['Laser output power low warning threshold'], 'dBm'), num(f['Laser output power high warning threshold'], 'dBm') ],
+		temp_alarm: [ num(f['Module temperature low alarm threshold'], 'degrees C'), num(f['Module temperature high alarm threshold'], 'degrees C') ]
 	};
 }
 
