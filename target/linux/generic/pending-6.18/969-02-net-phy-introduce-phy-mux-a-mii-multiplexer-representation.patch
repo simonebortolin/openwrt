@@ -38,11 +38,9 @@ at any given time.
 
 Signed-off-by: Maxime Chevallier <maxime.chevallier@bootlin.com>
 ---
-diff --git a/MAINTAINERS b/MAINTAINERS
-index c394072..d266266 100644
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
-@@ -9335,6 +9335,8 @@ M:	Maxime Chevallier <maxime.chevallier@bootlin.com>
+@@ -9335,6 +9335,8 @@ M:	Maxime Chevallier <maxime.chevallier@
  L:	netdev@vger.kernel.org
  S:	Maintained
  F:	Documentation/devicetree/bindings/net/mii-mux*.yaml
@@ -51,8 +49,6 @@ index c394072..d266266 100644
  
  EXEC & BINFMT API, ELF
  M:	Kees Cook <kees@kernel.org>
-diff --git a/drivers/net/phy/Kconfig b/drivers/net/phy/Kconfig
-index 8ed6b94..49b270e 100644
 --- a/drivers/net/phy/Kconfig
 +++ b/drivers/net/phy/Kconfig
 @@ -27,6 +27,14 @@ menuconfig PHYLIB
@@ -70,11 +66,9 @@ index 8ed6b94..49b270e 100644
  config SWPHY
  	bool
  
-diff --git a/drivers/net/phy/Makefile b/drivers/net/phy/Makefile
-index 3a34917..b2a2de6 100644
 --- a/drivers/net/phy/Makefile
 +++ b/drivers/net/phy/Makefile
-@@ -6,6 +6,8 @@ libphy-y			:= phy.o phy-c45.o phy-core.o phy_device.o \
+@@ -6,6 +6,8 @@ libphy-y			:= phy.o phy-c45.o phy-core.o
  				   phy_caps.o mdio_bus_provider.o phy_port.o
  mdio-bus-y			+= mdio_bus.o mdio_device.o
  
@@ -83,9 +77,6 @@ index 3a34917..b2a2de6 100644
  ifdef CONFIG_PHYLIB
  # built-in whenever PHYLIB is built-in or module
  obj-y				+= stubs.o
-diff --git a/drivers/net/phy/phy_mux.c b/drivers/net/phy/phy_mux.c
-new file mode 100644
-index 0000000..e259eb4
 --- /dev/null
 +++ b/drivers/net/phy/phy_mux.c
 @@ -0,0 +1,189 @@
@@ -278,9 +269,6 @@ index 0000000..e259eb4
 +	kfree(mux);
 +}
 +EXPORT_SYMBOL_GPL(phy_mux_free);
-diff --git a/include/linux/phy_mux.h b/include/linux/phy_mux.h
-new file mode 100644
-index 0000000..3dde6dd
 --- /dev/null
 +++ b/include/linux/phy_mux.h
 @@ -0,0 +1,44 @@

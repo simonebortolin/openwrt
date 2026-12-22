@@ -14,11 +14,9 @@ phy_link_topology API.
 
 Signed-off-by: Maxime Chevallier <maxime.chevallier@bootlin.com>
 ---
-diff --git a/drivers/net/phy/phy_device.c b/drivers/net/phy/phy_device.c
-index 7a56834..b278210 100644
 --- a/drivers/net/phy/phy_device.c
 +++ b/drivers/net/phy/phy_device.c
-@@ -1858,7 +1858,8 @@ int phy_attach_direct(struct net_device *dev, struct phy_device *phydev,
+@@ -1978,7 +1978,8 @@ int phy_attach_direct(struct net_device
  	 */
  	phydev->sysfs_links = false;
  
@@ -28,11 +26,9 @@ index 7a56834..b278210 100644
  
  	if (!phydev->attached_dev) {
  		err = sysfs_create_file(&phydev->mdio.dev.kobj,
-diff --git a/include/linux/phy.h b/include/linux/phy.h
-index 124a7bd..4a6e850 100644
 --- a/include/linux/phy.h
 +++ b/include/linux/phy.h
-@@ -327,6 +327,7 @@ static inline long rgmii_clock(int speed)
+@@ -328,6 +328,7 @@ static inline long rgmii_clock(int speed
  struct device;
  struct kernel_hwtstamp_config;
  struct phylink;
@@ -40,7 +36,7 @@ index 124a7bd..4a6e850 100644
  struct phy_port;
  struct sfp_bus;
  struct sfp_upstream_ops;
-@@ -588,6 +589,7 @@ struct macsec_ops;
+@@ -589,6 +590,7 @@ struct macsec_ops;
   * @phylink: Pointer to phylink instance for this PHY
   * @sfp_bus_attached: Flag indicating whether the SFP bus has been attached
   * @sfp_bus: SFP bus attached to this PHY's fiber port
@@ -48,7 +44,7 @@ index 124a7bd..4a6e850 100644
   * @attached_dev: The attached enet driver's device instance ptr
   * @adjust_link: Callback for the enet controller to respond to changes: in the
   *               link state.
-@@ -775,6 +777,7 @@ struct phy_device {
+@@ -776,6 +778,7 @@ struct phy_device {
  	/* This may be modified under the rtnl lock */
  	bool sfp_bus_attached;
  	struct sfp_bus *sfp_bus;

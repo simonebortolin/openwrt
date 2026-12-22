@@ -3,11 +3,16 @@ Subject: [PATCH] net: sfp: sample normalized RX LOS without starting the socket
 Return an errno for invalid signals; reuse module quirks, GPIO and A2 status.
 No operational event or transmitter state changes on a read.
 
-diff --git a/drivers/net/phy/sfp-bus.c b/drivers/net/phy/sfp-bus.c
-index b945d75..9ac2a9d 100644
+LOS polarity follows sfp_los_event_active(): a module advertising neither or
+both LOS option bits has no usable LOS and is reported as unsupported.
+
+The returned epoch advances on presence/LOS transitions seen by
+sfp_check_state(). Soft (A2) LOS is not polled while the socket is parked, so
+for that case the epoch also advances when two successive samples differ.
+
 --- a/drivers/net/phy/sfp-bus.c
 +++ b/drivers/net/phy/sfp-bus.c
-@@ -39,6 +39,18 @@ const struct sfp_module_caps *sfp_get_module_caps(struct sfp_bus *bus)
+@@ -39,6 +39,18 @@ const struct sfp_module_caps *sfp_get_mo
  }
  EXPORT_SYMBOL_GPL(sfp_get_module_caps);
  
@@ -26,19 +31,18 @@ index b945d75..9ac2a9d 100644
  static void sfp_module_parse_port(struct sfp_bus *bus,
  				  const struct sfp_eeprom_id *id)
  {
-diff --git a/drivers/net/phy/sfp.c b/drivers/net/phy/sfp.c
-index 4e75462..89d90cb 100644
 --- a/drivers/net/phy/sfp.c
 +++ b/drivers/net/phy/sfp.c
-@@ -296,6 +296,7 @@ struct sfp {
+@@ -296,6 +296,8 @@ struct sfp {
  	struct mutex st_mutex;			/* Protects state */
  	unsigned int state_hw_drive;
  	unsigned int state_hw_mask;
 +	u32 rx_signal_changes; /* sampled presence/LOS transitions, under RTNL */
++	u8 rx_los_soft_last; /* parked soft LOS sample + 1, 0 = none, RTNL */
  	unsigned int state_soft_mask;
  	unsigned int state_ignore_mask;
  	unsigned int state;
-@@ -3208,7 +3209,40 @@ static int sfp_module_eeprom_by_page(struct sfp *sfp,
+@@ -3208,7 +3210,55 @@ static int sfp_module_eeprom_by_page(str
  			page->data, page->length);
  };
  
@@ -71,7 +75,22 @@ index 4e75462..89d90cb 100644
 +	ret = sfp_read(sfp, true, SFP_STATUS, &status, sizeof(status));
 +	if (ret != sizeof(status))
 +		return ret < 0 ? ret : -EIO;
-+	return !!(status & SFP_STATUS_RX_LOS) ^ (opts == SFP_OPTIONS_LOS_INVERTED);
++	ret = !!(status & SFP_STATUS_RX_LOS) ^ (opts == SFP_OPTIONS_LOS_INVERTED);
++
++	/* Soft LOS is only polled while the socket is started, so a parked
++	 * module's transitions never reach sfp_check_state(). Advance the
++	 * epoch from successive samples instead, so readers can still tell
++	 * that the signal changed between two observations.
++	 */
++	if (!(sfp->state_soft_mask & SFP_F_LOS)) {
++		if (sfp->rx_los_soft_last && sfp->rx_los_soft_last != ret + 1)
++			sfp->rx_signal_changes++;
++		sfp->rx_los_soft_last = ret + 1;
++		*changes = sfp->rx_signal_changes;
++	} else {
++		sfp->rx_los_soft_last = 0;
++	}
++	return ret;
 +}
 +
  static const struct sfp_socket_ops sfp_module_ops = {
@@ -79,17 +98,17 @@ index 4e75462..89d90cb 100644
  	.attach = sfp_attach,
  	.detach = sfp_detach,
  	.start = sfp_start,
-@@ -3237,6 +3271,8 @@ static void sfp_check_state(struct sfp *sfp)
+@@ -3237,6 +3287,10 @@ static void sfp_check_state(struct sfp *
  	state = sfp_get_state(sfp);
  	changed = state ^ sfp->state;
  	changed &= SFP_F_PRESENT | SFP_F_LOS | SFP_F_TX_FAULT;
 +	if (changed & (SFP_F_PRESENT | SFP_F_LOS))
 +		sfp->rx_signal_changes++;
++	if (changed & SFP_F_PRESENT)
++		sfp->rx_los_soft_last = 0;
  
  	for (i = 0; i < GPIO_MAX; i++)
  		if (changed & BIT(i))
-diff --git a/drivers/net/phy/sfp.h b/drivers/net/phy/sfp.h
-index 19fe29d..3995c2b 100644
 --- a/drivers/net/phy/sfp.h
 +++ b/drivers/net/phy/sfp.h
 @@ -16,6 +16,7 @@ struct sfp_quirk {
@@ -100,8 +119,6 @@ index 19fe29d..3995c2b 100644
  	void (*attach)(struct sfp *sfp);
  	void (*detach)(struct sfp *sfp);
  	void (*start)(struct sfp *sfp);
-diff --git a/include/linux/sfp.h b/include/linux/sfp.h
-index 5c71945..e6aefa6 100644
 --- a/include/linux/sfp.h
 +++ b/include/linux/sfp.h
 @@ -576,6 +576,7 @@ struct sfp_upstream_ops {
@@ -112,7 +129,7 @@ index 5c71945..e6aefa6 100644
  const struct sfp_module_caps *sfp_get_module_caps(struct sfp_bus *bus);
  phy_interface_t sfp_select_interface(struct sfp_bus *bus,
  				     const unsigned long *link_modes);
-@@ -596,6 +597,11 @@ int sfp_bus_add_upstream(struct sfp_bus *bus, void *upstream,
+@@ -596,6 +597,11 @@ int sfp_bus_add_upstream(struct sfp_bus
  void sfp_bus_del_upstream(struct sfp_bus *bus);
  const char *sfp_get_name(struct sfp_bus *bus);
  #else

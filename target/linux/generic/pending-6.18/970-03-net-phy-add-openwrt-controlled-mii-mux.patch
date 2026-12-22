@@ -5,9 +5,6 @@ OpenWrt provider owns DT-index mapping, takes-precedence auto/manual
 policy, GPIO route holds, rollback and prototype sysfs status/control.
 
 
-diff --git a/Documentation/devicetree/bindings/net/openwrt,mii-mux-controlled.yaml b/Documentation/devicetree/bindings/net/openwrt,mii-mux-controlled.yaml
-new file mode 100644
-index 0000000..910c575
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/net/openwrt,mii-mux-controlled.yaml
 @@ -0,0 +1,51 @@
@@ -62,9 +59,6 @@ index 0000000..910c575
 +  - port@0
 +
 +additionalProperties: false
-
-diff --git a/drivers/net/phy/Kconfig b/drivers/net/phy/Kconfig
-index 49b270e..21e9486 100644
 --- a/drivers/net/phy/Kconfig
 +++ b/drivers/net/phy/Kconfig
 @@ -35,6 +35,13 @@ config PHY_MUX
@@ -80,12 +74,10 @@ index 49b270e..21e9486 100644
 +
  config SWPHY
  	bool
-
-diff --git a/drivers/net/phy/Makefile b/drivers/net/phy/Makefile
-index b2a2de6..90f9665 100644
+ 
 --- a/drivers/net/phy/Makefile
 +++ b/drivers/net/phy/Makefile
-@@ -7,6 +7,7 @@ libphy-y			:= phy.o phy-c45.o phy-core.o phy_device.o \
+@@ -7,6 +7,7 @@ libphy-y			:= phy.o phy-c45.o phy-core.o
  mdio-bus-y			+= mdio_bus.o mdio_device.o
  
  libphy-$(CONFIG_PHY_MUX)		+= phy_mux.o
@@ -93,13 +85,9 @@ index b2a2de6..90f9665 100644
  
  ifdef CONFIG_PHYLIB
  # built-in whenever PHYLIB is built-in or module
-
-diff --git a/drivers/net/phy/mii_mux_controlled.c b/drivers/net/phy/mii_mux_controlled.c
-new file mode 100644
-index 0000000..5bf6289
 --- /dev/null
 +++ b/drivers/net/phy/mii_mux_controlled.c
-@@ -0,0 +1,331 @@
+@@ -0,0 +1,334 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* One hardware selector, N indexed ports; change routes with the MAC down. */
 +#include <linux/module.h>
@@ -288,17 +276,20 @@ index 0000000..5bf6289
 +	struct phy_mux_port *port;
 +	unsigned long id;
 +	int active = -1, commanded = -1;
++	struct net_device *netdev;
 +	ssize_t n;
 +
 +	rtnl_lock();
++	netdev = phy_mux_netdev(c->mux);
 +	xa_for_each(&c->ports, id, port) {
 +		if (port->selected)
 +			active = id;
 +		if (port == c->commanded)
 +			commanded = id;
 +	}
-+	n = sysfs_emit(buf, "mode=%s commanded=%d active=%d route_error=%d restore_error=%d activation_error=%d\n",
-+		       c->automatic ? "auto" : "manual", commanded, active,
++	n = sysfs_emit(buf, "mode=%s netdev=%s commanded=%d active=%d route_error=%d restore_error=%d activation_error=%d\n",
++		       c->automatic ? "auto" : "manual",
++		       netdev ? netdev->name : "unknown", commanded, active,
 +		       c->route_error, c->restore_error, c->activation_error);
 +	xa_for_each(&c->ports, id, port) {
 +		struct controlled_port *cp = port->drvdata;

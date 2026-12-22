@@ -15,11 +15,9 @@ support. No functional change intended.
 
 Signed-off-by: Maxime Chevallier <maxime.chevallier@bootlin.com>
 ---
-diff --git a/drivers/net/phy/phylink.c b/drivers/net/phy/phylink.c
-index a41497a..bba4375 100644
 --- a/drivers/net/phy/phylink.c
 +++ b/drivers/net/phy/phylink.c
-@@ -2399,14 +2399,7 @@ int phylink_fwnode_phy_connect(struct phylink *pl,
+@@ -2762,14 +2762,7 @@ int phylink_fwnode_phy_connect(struct ph
  }
  EXPORT_SYMBOL_GPL(phylink_fwnode_phy_connect);
  
@@ -35,7 +33,7 @@ index a41497a..bba4375 100644
  {
  	struct phy_device *phy;
  
-@@ -2425,10 +2418,25 @@ void phylink_disconnect_phy(struct phylink *pl)
+@@ -2788,10 +2781,25 @@ void phylink_disconnect_phy(struct phyli
  	}
  	mutex_unlock(&pl->phydev_mutex);
  

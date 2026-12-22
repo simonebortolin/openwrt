@@ -30,11 +30,9 @@ it, and lists all the ports of the mux.
 
 Signed-off-by: Maxime Chevallier <maxime.chevallier@bootlin.com>
 ---
-diff --git a/Documentation/devicetree/bindings/net/ethernet-controller.yaml b/Documentation/devicetree/bindings/net/ethernet-controller.yaml
-index 1bafd68..696dcd9 100644
 --- a/Documentation/devicetree/bindings/net/ethernet-controller.yaml
 +++ b/Documentation/devicetree/bindings/net/ethernet-controller.yaml
-@@ -100,6 +100,12 @@ properties:
+@@ -98,6 +98,12 @@ properties:
      description:
        Specifies a reference to a node representing a PHY device.
  
@@ -47,9 +45,6 @@ index 1bafd68..696dcd9 100644
    phy:
      $ref: "#/properties/phy-handle"
      deprecated: true
-diff --git a/Documentation/devicetree/bindings/net/mii-mux-auto.yaml b/Documentation/devicetree/bindings/net/mii-mux-auto.yaml
-new file mode 100644
-index 0000000..7a965f6
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/net/mii-mux-auto.yaml
 @@ -0,0 +1,89 @@
@@ -142,9 +137,6 @@ index 0000000..7a965f6
 +        compatible = "sff,sfp";
 +        i2c-bus = <&i2c0>;
 +    };
-diff --git a/Documentation/devicetree/bindings/net/mii-mux.yaml b/Documentation/devicetree/bindings/net/mii-mux.yaml
-new file mode 100644
-index 0000000..cbd9925
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/net/mii-mux.yaml
 @@ -0,0 +1,74 @@
@@ -222,8 +214,6 @@ index 0000000..cbd9925
 +        properties:
 +          phy-handle: false
 +          phy-mode: false
-diff --git a/MAINTAINERS b/MAINTAINERS
-index 1bf6727..c394072 100644
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
 @@ -9330,6 +9330,12 @@ S:	Maintained

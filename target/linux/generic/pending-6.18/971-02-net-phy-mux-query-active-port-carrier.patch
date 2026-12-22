@@ -3,11 +3,9 @@ Subject: [PATCH] net: phy_mux: query carrier of the selected port
 Attribute netdev carrier under RTNL. Return unknown for unselected ports.
 This discussion patch depends on the provider API rebased in 970.
 
-diff --git a/drivers/net/phy/phy_mux.c b/drivers/net/phy/phy_mux.c
-index 2c3b151..412334e 100644
 --- a/drivers/net/phy/phy_mux.c
 +++ b/drivers/net/phy/phy_mux.c
-@@ -132,6 +132,24 @@ struct net_device *phy_mux_netdev(struct phy_mux *mux)
+@@ -132,6 +132,24 @@ struct net_device *phy_mux_netdev(struct
  }
  EXPORT_SYMBOL_GPL(phy_mux_netdev);
  
@@ -32,11 +30,9 @@ index 2c3b151..412334e 100644
  int phy_mux_activate(struct phy_mux_port *port)
  {
  	ASSERT_RTNL();
-diff --git a/include/linux/phy_mux.h b/include/linux/phy_mux.h
-index 0849064..6f83c7e 100644
 --- a/include/linux/phy_mux.h
 +++ b/include/linux/phy_mux.h
-@@ -91,6 +91,7 @@ struct phy_mux *phy_mux_alloc(struct device *dev, int max_n_ports,
+@@ -91,6 +91,7 @@ struct phy_mux *phy_mux_alloc(struct dev
  			      const struct phy_mux_driver_ops *ops, void *drvdata);
  struct net_device *phy_mux_netdev(struct phy_mux *mux);
  int phy_mux_activate(struct phy_mux_port *port);

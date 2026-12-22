@@ -30,11 +30,9 @@ Only PHY ports are handled for now, SFP ports come next.
 
 Signed-off-by: Maxime Chevallier <maxime.chevallier@bootlin.com>
 ---
-diff --git a/drivers/net/phy/phylink.c b/drivers/net/phy/phylink.c
-index bba4375..322f831 100644
 --- a/drivers/net/phy/phylink.c
 +++ b/drivers/net/phy/phylink.c
-@@ -15,6 +15,7 @@
+@@ -16,6 +16,7 @@
  #include <linux/phy.h>
  #include <linux/phy_fixed.h>
  #include <linux/phy_link_topology.h>
@@ -42,7 +40,7 @@ index bba4375..322f831 100644
  #include <linux/phy_port.h>
  #include <linux/phylink.h>
  #include <linux/rtnetlink.h>
-@@ -97,6 +98,7 @@ struct phylink {
+@@ -108,6 +109,7 @@ struct phylink {
  	u8 sfp_port;
  	struct phy_port *sfp_cage_port;
  	struct phy_port *mod_port;
@@ -50,7 +48,7 @@ index bba4375..322f831 100644
  
  	struct eee_config eee_cfg;
  };
-@@ -1985,6 +1987,15 @@ free_pl:
+@@ -2310,6 +2312,15 @@ free_pl:
  }
  EXPORT_SYMBOL_GPL(phylink_create);
  
@@ -66,15 +64,15 @@ index bba4375..322f831 100644
  /**
   * phylink_destroy() - cleanup and destroy the phylink instance
   * @pl: a pointer to a &struct phylink returned from phylink_create()
-@@ -1997,6 +2008,7 @@ EXPORT_SYMBOL_GPL(phylink_create);
- void phylink_destroy(struct phylink *pl)
- {
+@@ -2324,6 +2335,7 @@ void phylink_destroy(struct phylink *pl)
+ 	struct phylink_pcs *pcs, *tmp;
+ 
  	sfp_bus_del_upstream(pl->sfp_bus);
 +	phylink_detach_mux(pl);
  	phylink_destroy_sfp_cage_port(pl);
  	if (pl->link_gpio)
  		gpiod_put(pl->link_gpio);
-@@ -2170,9 +2182,13 @@ static int phylink_bringup_phy(struct phylink *pl, struct phy_device *phy,
+@@ -2514,9 +2526,13 @@ static int phylink_bringup_phy(struct ph
  	phy->phy_link_change = phylink_phy_change;
  
  	irq_str = phy_attached_info_irq(phy);
@@ -91,7 +89,7 @@ index bba4375..322f831 100644
  	kfree(irq_str);
  
  	mutex_lock(&pl->phydev_mutex);
-@@ -2338,6 +2354,34 @@ int phylink_of_phy_connect(struct phylink *pl, struct device_node *dn,
+@@ -2682,6 +2698,34 @@ int phylink_of_phy_connect(struct phylin
  }
  EXPORT_SYMBOL_GPL(phylink_of_phy_connect);
  
@@ -126,7 +124,7 @@ index bba4375..322f831 100644
  /**
   * phylink_fwnode_phy_connect() - connect the PHY specified in the fwnode.
   * @pl: a pointer to a &struct phylink returned from phylink_create()
-@@ -2345,7 +2389,7 @@ EXPORT_SYMBOL_GPL(phylink_of_phy_connect);
+@@ -2689,7 +2733,7 @@ EXPORT_SYMBOL_GPL(phylink_of_phy_connect
   * @flags: PHY-specific flags to communicate to the PHY device driver
   *
   * Connect the phy specified @fwnode to the phylink instance specified
@@ -135,7 +133,7 @@ index bba4375..322f831 100644
   *
   * Returns 0 on success or a negative errno.
   */
-@@ -2363,6 +2407,10 @@ int phylink_fwnode_phy_connect(struct phylink *pl,
+@@ -2707,6 +2751,10 @@ int phylink_fwnode_phy_connect(struct ph
  	     phy_interface_mode_is_8023z(pl->link_interface)))
  		return 0;
  
@@ -146,7 +144,7 @@ index bba4375..322f831 100644
  	phy_fwnode = fwnode_get_phy_node(fwnode);
  	if (IS_ERR(phy_fwnode)) {
  		if (pl->cfg_link_an_mode == MLO_AN_PHY)
-@@ -2424,19 +2472,26 @@ static struct phy_device *phylink_clear_phydev(struct phylink *pl)
+@@ -2787,19 +2835,26 @@ static struct phy_device *phylink_clear_
  	return phy;
  }
  
@@ -178,7 +176,7 @@ index bba4375..322f831 100644
  }
  EXPORT_SYMBOL_GPL(phylink_disconnect_phy);
  
-@@ -2554,6 +2609,8 @@ void phylink_start(struct phylink *pl)
+@@ -2924,6 +2979,8 @@ void phylink_start(struct phylink *pl)
  		phy_start(pl->phydev);
  	if (pl->sfp_bus)
  		sfp_upstream_start(pl->sfp_bus);
@@ -187,7 +185,7 @@ index bba4375..322f831 100644
  }
  EXPORT_SYMBOL_GPL(phylink_start);
  
-@@ -2573,6 +2630,8 @@ void phylink_stop(struct phylink *pl)
+@@ -2943,6 +3000,8 @@ void phylink_stop(struct phylink *pl)
  {
  	ASSERT_RTNL();
  
@@ -196,7 +194,7 @@ index bba4375..322f831 100644
  	if (pl->sfp_bus)
  		sfp_upstream_stop(pl->sfp_bus);
  	if (pl->phydev)
-@@ -3996,9 +4055,82 @@ static int phylink_sfp_connect_phy(void *upstream, struct phy_device *phy)
+@@ -4367,9 +4426,82 @@ static int phylink_sfp_connect_phy(void
  static void phylink_sfp_disconnect_phy(void *upstream,
  				       struct phy_device *phydev)
  {

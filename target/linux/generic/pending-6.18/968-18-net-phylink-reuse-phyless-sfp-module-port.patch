@@ -10,7 +10,7 @@ pl->mod_port, leaking the earlier topology entry until netdev teardown.
 
 --- a/drivers/net/phy/phylink.c
 +++ b/drivers/net/phy/phylink.c
-@@ -4234,6 +4234,9 @@ static int phylink_add_sfp_mod_port(struct phylink *pl)
+@@ -4236,6 +4236,9 @@ static int phylink_add_sfp_mod_port(stru
  	if (!pl->sfp_cage_port)
  		return 0;
  
@@ -20,5 +20,3 @@ pl->mod_port, leaking the earlier topology entry until netdev teardown.
  	port = phy_port_alloc();
  	if (!port)
  		return -ENOMEM;
--- 
-2.53.0

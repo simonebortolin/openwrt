@@ -6,11 +6,9 @@ only the phylink lifecycle bridge; it does not select a route or define
 automatic policy.
 
 
-diff --git a/drivers/net/phy/phylink.c b/drivers/net/phy/phylink.c
-index 71dc1ad..4ce162d 100644
 --- a/drivers/net/phy/phylink.c
 +++ b/drivers/net/phy/phylink.c
-@@ -1358,7 +1358,7 @@ static void phylink_major_config(struct phylink *pl, bool restart,
+@@ -1459,7 +1459,7 @@ static void phylink_major_config(struct
  		}
  	}
  
@@ -19,7 +17,7 @@ index 71dc1ad..4ce162d 100644
  		rate_kbd = phylink_interface_signal_rate(state->interface);
  		if (rate_kbd)
  			sfp_upstream_set_signal_rate(pl->sfp_bus, rate_kbd);
-@@ -2612,6 +2612,8 @@ void phylink_start(struct phylink *pl)
+@@ -2982,6 +2982,8 @@ void phylink_start(struct phylink *pl)
  
  	pl->pcs_state = PCS_STATE_STARTED;
  
@@ -28,7 +26,7 @@ index 71dc1ad..4ce162d 100644
  	phylink_enable_and_run_resolve(pl, PHYLINK_DISABLE_STOPPED);
  
  	if (pl->cfg_link_an_mode == MLO_AN_FIXED && pl->link_gpio) {
-@@ -2637,7 +2639,7 @@ void phylink_start(struct phylink *pl)
+@@ -3007,7 +3009,7 @@ void phylink_start(struct phylink *pl)
  		mod_timer(&pl->link_poll, jiffies + HZ);
  	if (pl->phydev)
  		phy_start(pl->phydev);
@@ -37,7 +35,7 @@ index 71dc1ad..4ce162d 100644
  		sfp_upstream_start(pl->sfp_bus);
  	if (pl->mux_sfp_port)
  		phy_mux_port_set_available(pl->mux_sfp_port,
-@@ -2665,7 +2667,7 @@ void phylink_stop(struct phylink *pl)
+@@ -3035,7 +3037,7 @@ void phylink_stop(struct phylink *pl)
  
  	if (pl->mux)
  		phy_mux_stop(pl->mux);
@@ -46,7 +44,7 @@ index 71dc1ad..4ce162d 100644
  		sfp_upstream_stop(pl->sfp_bus);
  	if (pl->phydev)
  		phy_stop(pl->phydev);
-@@ -3157,7 +3159,7 @@ int phylink_ethtool_ksettings_set(struct phylink *pl,
+@@ -3527,7 +3529,7 @@ int phylink_ethtool_ksettings_set(struct
  	 * also cause the associated interface to be selected such that the
  	 * link can be configured correctly.
  	 */
@@ -55,7 +53,19 @@ index 71dc1ad..4ce162d 100644
  		if (kset->base.autoneg == AUTONEG_ENABLE)
  			config.interface =
  				phylink_sfp_select_interface(pl,
-@@ -3939,21 +3941,28 @@ static void phylink_sfp_set_present(struct phylink *pl, bool present)
+@@ -4302,6 +4304,11 @@ static int phylink_sfp_config_optical(st
+ 	return 0;
+ }
+ 
++/* Called from SFP socket callbacks with the SFP state machine lock held.
++ * The mux ->update() hook must therefore only schedule a route change: a
++ * synchronous select/deselect would re-enter the SFP via
++ * sfp_upstream_start()/sfp_upstream_stop() and deadlock on that lock.
++ */
+ static void phylink_sfp_set_present(struct phylink *pl, bool present)
+ {
+ 	pl->sfp_mod_present = present;
+@@ -4309,21 +4316,28 @@ static void phylink_sfp_set_present(stru
  		phy_mux_port_set_available(pl->mux_sfp_port, present);
  }
  
@@ -90,17 +100,18 @@ index 71dc1ad..4ce162d 100644
  
  	/* If this module may have a PHY connecting later, defer until later */
  	if (pl->sfp_may_have_phy)
-@@ -4029,6 +4038,9 @@ static int phylink_sfp_module_start(void *upstream)
+@@ -4398,6 +4412,10 @@ static int phylink_sfp_module_start(void
  	struct phylink *pl = upstream;
  	int ret;
  
-+	if (pl->sfp_behind_mux && !pl->sfp_selected)
++	/* The socket is only started once selected; parked starts are bugs. */
++	if (WARN_ON_ONCE(pl->sfp_behind_mux && !pl->sfp_selected))
 +		return -EBUSY;
 +
  	/* If this SFP module has a PHY, start the PHY now. */
  	if (pl->phydev) {
  		phy_start(pl->phydev);
-@@ -4054,6 +4066,9 @@ static void phylink_sfp_module_stop(void *upstream)
+@@ -4425,6 +4443,9 @@ static void phylink_sfp_module_stop(void
  {
  	struct phylink *pl = upstream;
  
@@ -110,17 +121,18 @@ index 71dc1ad..4ce162d 100644
  	/* If this SFP module has a PHY, stop it. */
  	if (pl->phydev)
  		phy_stop(pl->phydev);
-@@ -4089,6 +4104,9 @@ static int phylink_sfp_connect_phy(void *upstream, struct phy_device *phy)
+@@ -4460,6 +4481,10 @@ static int phylink_sfp_connect_phy(void
  {
  	struct phylink *pl = upstream;
  
-+	if (pl->sfp_behind_mux && !pl->sfp_selected)
++	/* PHY probing requires a started socket, see phylink_sfp_module_start */
++	if (WARN_ON_ONCE(pl->sfp_behind_mux && !pl->sfp_selected))
 +		return -EBUSY;
 +
  	if (!phy->drv) {
  		phylink_err(pl, "PHY %s (id 0x%.8lx) has no driver loaded\n",
  			    phydev_name(phy), (unsigned long)phy->phy_id);
-@@ -4116,7 +4134,10 @@ static int phylink_sfp_connect_phy(void *upstream, struct phy_device *phy)
+@@ -4487,7 +4512,10 @@ static int phylink_sfp_connect_phy(void
  static void phylink_sfp_disconnect_phy(void *upstream,
  				       struct phy_device *phydev)
  {
@@ -132,7 +144,7 @@ index 71dc1ad..4ce162d 100644
  }
  
  static void phylink_mux_attach(struct phy_mux *mux, void *priv)
-@@ -4141,7 +4162,22 @@ static int phylink_mux_select(struct phy_mux *mux, struct phy_mux_port *port,
+@@ -4512,7 +4540,22 @@ static int phylink_mux_select(struct phy
  		if (!pl->sfp_bus)
  			return -ENODEV;
  
@@ -156,7 +168,7 @@ index 71dc1ad..4ce162d 100644
  		if (pl->sfp_link_down)
  			phylink_run_resolve_and_disable(pl, PHYLINK_DISABLE_LINK);
  		else
-@@ -4180,8 +4216,13 @@ static void phylink_mux_deselect(struct phy_mux *mux,
+@@ -4551,8 +4594,13 @@ static void phylink_mux_deselect(struct
  	struct phylink *pl = priv;
  	struct phy_device *phy;
  

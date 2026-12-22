@@ -41,8 +41,6 @@ For now, only deselect is implemented, the rest will come later.
 
 Signed-off-by: Maxime Chevallier <maxime.chevallier@bootlin.com>
 ---
-diff --git a/drivers/net/phy/phy_mux.c b/drivers/net/phy/phy_mux.c
-index 691bca0..4072699 100644
 --- a/drivers/net/phy/phy_mux.c
 +++ b/drivers/net/phy/phy_mux.c
 @@ -14,6 +14,11 @@
@@ -155,7 +153,7 @@ index 691bca0..4072699 100644
  static int phy_mux_port_bind_phy(struct phy_mux_port *mux_port)
  {
  	struct phy_device *phydev;
-@@ -129,6 +219,9 @@ static int phy_mux_attach(struct phy_mux *mux, struct net_device *dev,
+@@ -129,6 +219,9 @@ static int phy_mux_attach(struct phy_mux
  	if (has_phys)
  		dev->phydev = NULL;
  
@@ -165,7 +163,7 @@ index 691bca0..4072699 100644
  	if (dev->dev.parent)
  		mux->devlink = device_link_add(dev->dev.parent, mux->dev,
  					       DL_FLAG_STATELESS);
-@@ -188,13 +281,15 @@ EXPORT_SYMBOL_GPL(fwnode_phy_mux_attach);
+@@ -188,13 +281,15 @@ EXPORT_SYMBOL_GPL(fwnode_phy_mux_attach)
   * phy_mux_detach() - Detach the mux from its parent
   * @mux: The mux
   *
@@ -182,11 +180,10 @@ index 691bca0..4072699 100644
  	phy_mux_detach_phys(mux);
  
  	if (mux->devlink) {
-@@ -208,6 +303,41 @@ void phy_mux_detach(struct phy_mux *mux)
- }
+@@ -209,6 +304,41 @@ void phy_mux_detach(struct phy_mux *mux)
  EXPORT_SYMBOL_GPL(phy_mux_detach);
  
-+/**
+ /**
 + * phy_mux_start() - Start selecting ports
 + * @mux: The mux, attached
 + *
@@ -221,10 +218,11 @@ index 691bca0..4072699 100644
 +}
 +EXPORT_SYMBOL_GPL(phy_mux_stop);
 +
- /**
++/**
   * phy_mux_alloc() - Allocate a mux
   * @dev: The mux device
-@@ -305,6 +435,7 @@ int phy_mux_fwnode_add_ports(struct phy_mux *mux,
+  * @max_n_ports: How many ports the mux accepts
+@@ -305,6 +435,7 @@ int phy_mux_fwnode_add_ports(struct phy_
  		port->type = PHY_MUX_PORT_PHY;
  		port->fwnode = phy_fwnode;
  		port->mux = mux;
@@ -232,7 +230,7 @@ index 691bca0..4072699 100644
  
  		ret = fwnode_get_phy_mode(child);
  		if (ret < 0) {
-@@ -357,6 +488,7 @@ void phy_mux_unregister(struct phy_mux *mux)
+@@ -357,6 +488,7 @@ void phy_mux_unregister(struct phy_mux *
  	rtnl_lock();
  	if (mux->netdev && mux->pops && mux->pops->detach)
  		mux->pops->detach(mux, mux->parent_priv);
@@ -240,8 +238,6 @@ index 691bca0..4072699 100644
  	rtnl_unlock();
  }
  EXPORT_SYMBOL_GPL(phy_mux_unregister);
-diff --git a/include/linux/phy_mux.h b/include/linux/phy_mux.h
-index cdc58b5..6a42fff 100644
 --- a/include/linux/phy_mux.h
 +++ b/include/linux/phy_mux.h
 @@ -11,6 +11,14 @@ struct net_device;
@@ -300,7 +296,7 @@ index cdc58b5..6a42fff 100644
  	void (*detach)(struct phy_mux *mux, void *priv);
  };
  
-@@ -63,6 +82,8 @@ int fwnode_phy_mux_attach(const struct fwnode_handle *fwnode,
+@@ -63,6 +82,8 @@ int fwnode_phy_mux_attach(const struct f
  			  struct net_device *dev, u32 phy_flags,
  			  const struct phy_mux_parent_ops *pops, void *priv);
  void phy_mux_detach(struct phy_mux *mux);
@@ -309,7 +305,7 @@ index cdc58b5..6a42fff 100644
  
  #else
  
-@@ -78,6 +99,14 @@ static inline void phy_mux_detach(struct phy_mux *mux)
+@@ -78,6 +99,14 @@ static inline void phy_mux_detach(struct
  {
  }
  

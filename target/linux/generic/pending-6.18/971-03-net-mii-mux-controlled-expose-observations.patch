@@ -2,8 +2,6 @@ Subject: [PATCH] net: mii-mux-controlled: expose per-port observations
 
 OpenWrt prototype sysfs snapshot; separate from generic kernel interfaces.
 
-diff --git a/drivers/net/phy/mii_mux_controlled.c b/drivers/net/phy/mii_mux_controlled.c
-index 5bf6289..ab49627 100644
 --- a/drivers/net/phy/mii_mux_controlled.c
 +++ b/drivers/net/phy/mii_mux_controlled.c
 @@ -7,6 +7,7 @@
@@ -14,7 +12,7 @@ index 5bf6289..ab49627 100644
  #include <linux/workqueue.h>
  #include <linux/xarray.h>
  
-@@ -210,9 +211,43 @@ static ssize_t endpoint_status_show(struct device *dev,
+@@ -213,9 +214,43 @@ static ssize_t endpoint_status_show(stru
  }
  static DEVICE_ATTR_RO(endpoint_status);
  

@@ -7,8 +7,6 @@ and attach validation, plus queries for the attached netdev and an active
 port request. No LOS/carrier cache or preferred-port policy is added here.
 
 
-diff --git a/drivers/net/phy/phy_mux.c b/drivers/net/phy/phy_mux.c
-index ed0bb8a..2c3b151 100644
 --- a/drivers/net/phy/phy_mux.c
 +++ b/drivers/net/phy/phy_mux.c
 @@ -9,7 +9,6 @@
@@ -37,7 +35,7 @@ index ed0bb8a..2c3b151 100644
  static void phy_mux_port_deselect(struct phy_mux_port *port)
  {
  	if (port->ops && port->ops->deselect)
-@@ -129,39 +124,22 @@ static const struct phy_mux_port_ops phy_mux_phy_power_ops = {
+@@ -129,39 +124,22 @@ static const struct phy_mux_port_ops phy
  	.deselect = phy_mux_phy_power_down,
  };
  
@@ -88,7 +86,7 @@ index ed0bb8a..2c3b151 100644
  
  /**
   * phy_mux_port_set_available() - Report whether a port has a medium to use
-@@ -182,12 +160,8 @@ void phy_mux_port_set_available(struct phy_mux_port *port, bool available)
+@@ -182,12 +160,8 @@ void phy_mux_port_set_available(struct p
  
  	port->available = available;
  
@@ -102,7 +100,7 @@ index ed0bb8a..2c3b151 100644
  }
  EXPORT_SYMBOL_GPL(phy_mux_port_set_available);
  
-@@ -305,6 +279,11 @@ static int phy_mux_attach(struct phy_mux *mux, struct net_device *dev,
+@@ -305,6 +279,11 @@ static int phy_mux_attach(struct phy_mux
  
  	if (mux->netdev)
  		return -EBUSY;
@@ -114,7 +112,7 @@ index ed0bb8a..2c3b151 100644
  
  	xa_for_each(&mux->ports, id, port) {
  		if (port->type != PHY_MUX_PORT_PHY)
-@@ -438,7 +417,7 @@ EXPORT_SYMBOL_GPL(phy_mux_set_mac_managed_pm);
+@@ -438,7 +417,7 @@ EXPORT_SYMBOL_GPL(phy_mux_set_mac_manage
  void phy_mux_start(struct phy_mux *mux)
  {
  	mux->state = PHY_MUX_STARTED;
@@ -163,7 +161,7 @@ index ed0bb8a..2c3b151 100644
  
  	mux->dev = dev;
  	mux->max_n_ports = max_n_ports;
-@@ -532,7 +516,7 @@ static int phy_mux_register_port(struct phy_mux *mux,
+@@ -532,7 +516,7 @@ static int phy_mux_register_port(struct
  static int phy_mux_add_sfp_port(struct phy_mux *mux,
  				struct fwnode_handle *child,
  				int (*init_port)(struct phy_mux_port *port,
@@ -172,7 +170,7 @@ index ed0bb8a..2c3b151 100644
  {
  	struct phy_mux_port *port;
  	int ret;
-@@ -549,7 +533,7 @@ static int phy_mux_add_sfp_port(struct phy_mux *mux,
+@@ -549,7 +533,7 @@ static int phy_mux_add_sfp_port(struct p
  	port->mux = mux;
  
  	if (init_port) {
@@ -181,7 +179,7 @@ index ed0bb8a..2c3b151 100644
  		if (ret) {
  			phy_mux_port_destroy(port);
  			return ret;
-@@ -581,7 +565,7 @@ static int phy_mux_add_sfp_port(struct phy_mux *mux,
+@@ -581,7 +565,7 @@ static int phy_mux_add_sfp_port(struct p
  int phy_mux_fwnode_add_ports(struct phy_mux *mux,
  			     const struct fwnode_handle *fwnode,
  			     int (*init_port)(struct phy_mux_port *port,
@@ -190,7 +188,7 @@ index ed0bb8a..2c3b151 100644
  {
  	struct fwnode_handle *child, *phy_fwnode;
  	struct phy_mux_port *port;
-@@ -622,7 +606,7 @@ int phy_mux_fwnode_add_ports(struct phy_mux *mux,
+@@ -622,7 +606,7 @@ int phy_mux_fwnode_add_ports(struct phy_
  		port->interface = ret;
  
  		if (init_port) {
@@ -207,9 +205,7 @@ index ed0bb8a..2c3b151 100644
 -
  	xa_for_each(&mux->ports, id, port)
  		phy_mux_port_destroy(port);
-
-diff --git a/include/linux/phy_mux.h b/include/linux/phy_mux.h
-index 0070337..0849064 100644
+ 
 --- a/include/linux/phy_mux.h
 +++ b/include/linux/phy_mux.h
 @@ -37,8 +37,7 @@ enum phy_mux_port_type {

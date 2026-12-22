@@ -35,8 +35,6 @@ notification callback from a mux provided one.
 
 Signed-off-by: Maxime Chevallier <maxime.chevallier@bootlin.com>
 ---
-diff --git a/drivers/net/phy/phy_mux.c b/drivers/net/phy/phy_mux.c
-index e259eb4..691bca0 100644
 --- a/drivers/net/phy/phy_mux.c
 +++ b/drivers/net/phy/phy_mux.c
 @@ -3,9 +3,11 @@
@@ -249,7 +247,7 @@ index e259eb4..691bca0 100644
  /**
   * phy_mux_alloc() - Allocate a mux
   * @dev: The mux device
-@@ -52,6 +238,7 @@ static void phy_mux_port_destroy(struct phy_mux_port *mux_port)
+@@ -52,6 +238,7 @@ static void phy_mux_port_destroy(struct
  {
  	switch (mux_port->type) {
  	case PHY_MUX_PORT_PHY:
@@ -277,8 +275,6 @@ index e259eb4..691bca0 100644
  }
  EXPORT_SYMBOL_GPL(phy_mux_unregister);
  
-diff --git a/include/linux/phy_mux.h b/include/linux/phy_mux.h
-index 3dde6dd..cdc58b5 100644
 --- a/include/linux/phy_mux.h
 +++ b/include/linux/phy_mux.h
 @@ -7,6 +7,7 @@
@@ -322,7 +318,7 @@ index 3dde6dd..cdc58b5 100644
  struct phy_mux *phy_mux_alloc(struct device *dev, int max_n_ports);
  int phy_mux_fwnode_add_ports(struct phy_mux *mux,
  			     const struct fwnode_handle *fwnode);
-@@ -41,4 +59,25 @@ int phy_mux_register(struct phy_mux *mux);
+@@ -41,4 +59,25 @@ int phy_mux_register(struct phy_mux *mux
  void phy_mux_unregister(struct phy_mux *mux);
  void phy_mux_free(struct phy_mux *mux);
  
