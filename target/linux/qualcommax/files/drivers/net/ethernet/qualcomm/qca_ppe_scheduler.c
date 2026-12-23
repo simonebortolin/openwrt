@@ -2326,19 +2326,38 @@ static bool ppe_aqm_tick(struct qca_ppe_priv *priv, u64 now)
 	return busy;
 }
 
+/* Wait out a tick. The thread is asleep, not blocked on anything, so it sleeps
+ * in TASK_IDLE: usleep_range() and msleep() sleep in TASK_UNINTERRUPTIBLE, which
+ * counts as one task on the load average for as long as any queue is watched.
+ * A wakeup ends the sleep early, where usleep_range() and msleep() sleep on
+ * until the time is up, so kthread_stop() does not wait out a tick.
+ */
+static void ppe_aqm_sleep(u64 us, u64 slack_us)
+{
+	ktime_t t = us * NSEC_PER_USEC;
+
+	set_current_state(TASK_IDLE);
+	if (kthread_should_stop()) {
+		__set_current_state(TASK_RUNNING);
+		return;
+	}
+	schedule_hrtimeout_range(&t, slack_us * NSEC_PER_USEC, HRTIMER_MODE_REL);
+}
+
 static int ppe_aqm_thread(void *data)
 {
 	struct qca_ppe_priv *priv = data;
 	struct ppe_aqm *a = &priv->aqm;
 
 	while (!kthread_should_stop()) {
+		uint tick = READ_ONCE(ppe_aqm_tick_us);
 		bool busy = false;
 		u64 now;
 
 		/* The period is a module parameter nothing announces a change
 		 * of, so an idle wait looks again every second.
 		 */
-		if (!READ_ONCE(a->nqueues) || !READ_ONCE(ppe_aqm_tick_us)) {
+		if (!READ_ONCE(a->nqueues) || !tick) {
 			scoped_guard(mutex, &a->lock)
 				ppe_aqm_release(priv);
 			wait_event_interruptible_timeout(a->wait,
@@ -2356,10 +2375,10 @@ static int ppe_aqm_thread(void *data)
 		}
 
 		if (busy)
-			usleep_range(ppe_aqm_tick_us,
-				     ppe_aqm_tick_us + ppe_aqm_tick_us / 8);
+			ppe_aqm_sleep(tick, tick / 8);
 		else
-			msleep(PPE_AQM_IDLE_MS);
+			ppe_aqm_sleep(PPE_AQM_IDLE_MS * USEC_PER_MSEC,
+				      PPE_AQM_IDLE_MS * USEC_PER_MSEC / 8);
 	}
 
 	guard(mutex)(&a->lock);
@@ -2942,6 +2961,8 @@ int qca_ppe_setup_tc_mqprio(struct qca_ppe_priv *priv, int port,
 	netdev_reset_tc(dev);
 
 	if (!q->num_tc) {
+		if (priv->shaper[port].mqprio_users)
+			ppe_flow_root_gone(priv, port);
 		priv->shaper[port].mqprio_users = 0;
 		return 0;
 	}
@@ -3147,8 +3168,10 @@ int qca_ppe_setup_tc_ets(struct qca_ppe_priv *priv, int port,
 		}
 		return 0;
 	case TC_ETS_DESTROY:
-		if (qopt->handle == sh->bands_handle)
+		if (qopt->handle == sh->bands_handle) {
 			sh->bands_handle = 0;
+			ppe_flow_root_gone(priv, port);
+		}
 		if (p && qopt->handle == sh->drr_handle) {
 			ppe_bands_drr_set(priv, p, 0, 0);
 			sh->drr_handle = 0;
@@ -3181,8 +3204,10 @@ int qca_ppe_setup_tc_prio(struct qca_ppe_priv *priv, int port,
 					 qopt->replace_params.bands,
 					 qopt->replace_params.priomap);
 	case TC_PRIO_DESTROY:
-		if (qopt->handle == sh->bands_handle)
+		if (qopt->handle == sh->bands_handle) {
 			sh->bands_handle = 0;
+			ppe_flow_root_gone(priv, port);
+		}
 		return 0;
 	case TC_PRIO_STATS:
 		if (!sh->bands_handle || qopt->handle != sh->bands_handle)
@@ -3363,6 +3388,22 @@ static int ppe_red_scope(struct ppe_port_shaper *sh,
 	return band;
 }
 
+/* A red over all of the port's queues takes the bands' as well. It is offloaded
+ * before the ets or prio it replaces is destroyed, and with it that one's band
+ * reds, which find their slot by handle: they are forgotten here, their queues
+ * left to the new red, so that their destroy clears nothing it programmed.
+ */
+static void ppe_red_bands_forget(struct ppe_port_shaper *sh, int scope)
+{
+	int i;
+
+	if (scope != PPE_QOS_BANDS)
+		return;
+
+	for (i = 0; i < PPE_QOS_BANDS; i++)
+		sh->red[i].handle = 0;
+}
+
 static void ppe_red_queues_set(struct qca_ppe_priv *priv,
 			       const struct port_l0_params *p,
 			       const struct ppe_red *red, u16 max, u16 gap,
@@ -3444,6 +3485,7 @@ static int qca_ppe_setup_tc_red(struct qca_ppe_priv *priv, int port,
 
 		if (red && red != &sh->red[scope])
 			ppe_red_queues_set(priv, p, red, 0, 0, NULL);
+		ppe_red_bands_forget(sh, scope);
 
 		red = &sh->red[scope];
 		*red = (struct ppe_red){
@@ -3604,6 +3646,7 @@ static int qca_ppe_setup_tc_gred(struct qca_ppe_priv *priv, int port,
 
 		if (red && red != &sh->red[scope])
 			ppe_red_queues_set(priv, p, red, 0, 0, NULL);
+		ppe_red_bands_forget(sh, scope);
 
 		red = &sh->red[scope];
 		*red = (struct ppe_red){
@@ -3700,7 +3743,9 @@ int qca_ppe_setup_tc_tbf(struct qca_ppe_priv *priv, int port,
 			return 0;
 
 		priv->shaper[port].tbf_handle = 0;
-		return ppe_port_shaper_set(priv, port, 0, 0);
+		ret = ppe_port_shaper_set(priv, port, 0, 0);
+		ppe_flow_root_gone(priv, port);
+		return ret;
 	case TC_TBF_STATS:
 		if (!priv->shaper[port].tbf_handle ||
 		    qopt->handle != priv->shaper[port].tbf_handle)
@@ -3727,6 +3772,8 @@ int qca_ppe_setup_tc(struct dsa_switch *ds, int port, enum tc_setup_type type,
 	switch (type) {
 	case TC_SETUP_FT:
 		return ppe_setup_ft_block(priv, type_data);
+	case TC_SETUP_ROOT_QDISC:
+		return ppe_flow_root_qdisc(priv, port, type_data);
 	case TC_SETUP_QDISC_TBF:
 		return qca_ppe_setup_tc_tbf(priv, port, type_data);
 	case TC_SETUP_QDISC_ETS:

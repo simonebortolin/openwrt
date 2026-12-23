@@ -76,7 +76,7 @@ define Device/friendlyarm_nanopc-t4
   $(Device/rk3399)
   DEVICE_VENDOR := FriendlyARM
   DEVICE_MODEL := NanoPC T4
-  DEVICE_PACKAGES := brcmfmac-nvram-4356-sdio cypress-firmware-4356-sdio kmod-brcmfmac kmod-button-hotplug kmod-input-adc-keys
+  DEVICE_PACKAGES := brcmfmac-nvram-4356-sdio brcmfmac-firmware-4356-sdio kmod-brcmfmac kmod-button-hotplug kmod-input-adc-keys
 endef
 TARGET_DEVICES += friendlyarm_nanopc-t4
 
@@ -95,6 +95,15 @@ define Device/friendlyarm_nanopi-m5
   DEVICE_PACKAGES := blkdiscard block-mount kmod-button-hotplug kmod-input-adc-keys kmod-nvme
 endef
 TARGET_DEVICES += friendlyarm_nanopi-m5
+
+define Device/friendlyarm_nanopi-r28s
+  $(Device/rk3528)
+  DEVICE_VENDOR := FriendlyARM
+  DEVICE_MODEL := NanoPi R28S
+  UBOOT_DEVICE_NAME := nanopi-zero2-rk3528
+  DEVICE_PACKAGES := kmod-button-hotplug kmod-input-adc-keys kmod-r8169
+endef
+TARGET_DEVICES += friendlyarm_nanopi-r28s
 
 define Device/friendlyarm_nanopi-r2c
   $(Device/rk3328)

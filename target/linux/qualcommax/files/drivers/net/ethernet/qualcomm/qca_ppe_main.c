@@ -15,6 +15,8 @@
 #include <linux/if_bridge.h>
 #include <linux/if_vlan.h>
 
+#include <dt-bindings/net/qca-uniphy.h>
+
 #include "qca_ppe.h"
 
 /* A port carrying nothing but minimum-sized frames at 10G wraps a packet
@@ -181,8 +183,7 @@ static void ppe_port_cnt_enable(struct qca_ppe_priv *priv, int port)
  * alone leaves the write staged. Word 1 holds the counter enables and the
  * source profile and goes back unchanged.
  */
-static void ppe_port_mtu_set(struct qca_ppe_priv *priv, int port,
-			     u32 frame_size)
+void ppe_port_mru_mtu_set(struct qca_ppe_priv *priv, int port, u32 frame_size)
 {
 	u32 reg = PPE_MRU_MTU_CTRL(port, priv->data->mru_mtu_ctrl_stride);
 	u32 w1;
@@ -195,6 +196,12 @@ static void ppe_port_mtu_set(struct qca_ppe_priv *priv, int port,
 		     FIELD_PREP(PPE_MRU_MTU_CTRL_MTU, frame_size) |
 		     FIELD_PREP(PPE_MRU_MTU_CTRL_MTU_CMD, PPE_SIZE_CMD_DROP));
 	regmap_write(priv->regmap, reg + 4, w1);
+}
+
+static void ppe_port_mtu_set(struct qca_ppe_priv *priv, int port,
+			     u32 frame_size)
+{
+	ppe_port_mru_mtu_set(priv, port, frame_size);
 
 	regmap_update_bits(priv->regmap, PPE_MC_MTU_CTRL(port),
 			   PPE_MC_MTU_CTRL_MTU | PPE_MC_MTU_CTRL_MTU_CMD,
@@ -347,10 +354,12 @@ static void ppe_port_isolation_update(struct qca_ppe_priv *priv)
 	}
 }
 
-/* The entry latches on the write to its last word: rewriting word 1 alone is
- * staged and never takes effect, so the whole entry is read and written back.
+/* The entry latches on the write to its last word: rewriting word 0 or 1 alone
+ * is staged and never takes effect, so the whole entry is read and written
+ * back.
  */
-static void ppe_port_vsi_set(struct qca_ppe_priv *priv, int port, u32 vsi)
+static void ppe_l3_vp_port_update(struct qca_ppe_priv *priv, int port,
+				  int word, u32 mask, u32 bits)
 {
 	u32 val[3];
 	int i;
@@ -359,15 +368,43 @@ static void ppe_port_vsi_set(struct qca_ppe_priv *priv, int port, u32 vsi)
 		regmap_read(priv->regmap, PPE_L3_VP_PORT_TBL(port) + i * 4,
 			    &val[i]);
 
-	val[1] &= ~(PPE_L3_VP_VSI_VALID | PPE_L3_VP_VSI);
-	if (vsi != PPE_VSI_INVALID) {
-		val[1] |= PPE_L3_VP_VSI_VALID;
-		val[1] |= FIELD_PREP(PPE_L3_VP_VSI, vsi);
-	}
+	val[word] = (val[word] & ~mask) | bits;
 
 	for (i = 0; i < ARRAY_SIZE(val); i++)
 		regmap_write(priv->regmap, PPE_L3_VP_PORT_TBL(port) + i * 4,
 			     val[i]);
+}
+
+void ppe_port_vsi_set(struct qca_ppe_priv *priv, int port, u32 vsi)
+{
+	u32 bits = 0;
+
+	if (vsi != PPE_VSI_INVALID)
+		bits = PPE_L3_VP_VSI_VALID | FIELD_PREP(PPE_L3_VP_VSI, vsi);
+
+	ppe_l3_vp_port_update(priv, port, 1,
+			      PPE_L3_VP_VSI_VALID | PPE_L3_VP_VSI, bits);
+}
+
+/**
+ * ppe_port_l3_if_set - bind a port to its own L3 interface, or unbind it
+ * @priv: the switch
+ * @port: the port
+ * @valid: whether the port's frames resolve PPE_PORT_L3_IF(@port)
+ *
+ * Unbound, the port's frames resolve the L3 interface of the VSI they are
+ * classified into.
+ */
+void ppe_port_l3_if_set(struct qca_ppe_priv *priv, int port, bool valid)
+{
+	u32 bits = 0;
+
+	if (valid)
+		bits = PPE_L3_VP_L3_IF_VALID |
+		       FIELD_PREP(PPE_L3_VP_L3_IF, PPE_PORT_L3_IF(port));
+
+	ppe_l3_vp_port_update(priv, port, 0,
+			      PPE_L3_VP_L3_IF_VALID | PPE_L3_VP_L3_IF, bits);
 }
 
 #define PPE_FDB_OP_RETRIES	100
@@ -936,6 +973,7 @@ static int qca_ppe_setup(struct dsa_switch *ds)
 {
 	struct qca_ppe_priv *priv = ds_to_priv(ds);
 	int num_ports = ds->num_ports;
+	struct dsa_port *dp;
 	u32 frame_size;
 	u32 port_mask;
 	u32 val;
@@ -961,15 +999,19 @@ static int qca_ppe_setup(struct dsa_switch *ds)
 		/* The state DSA gives a port no bridge has claimed: it floods,
 		 * and it does not learn, so two of them cannot reach each
 		 * other behind the CPU's back.
+		 *
+		 * The CPU port never learns either. Frames a virtual port
+		 * hands to the switch arrive as the CPU port's and are learned
+		 * through its bits, with the source address as the host, and
+		 * a 4addr station's source is any address of the bridge. Every
+		 * address the CPU port stands for is a static entry: DSA
+		 * installs the bridge's own and, with assisted learning, the
+		 * ones the software bridge learned on a foreign port.
 		 */
 		priv->port_brflags[i] = BR_FLOOD | BR_MCAST_FLOOD |
 					BR_BCAST_FLOOD;
 
 		val = FIELD_PREP(PPE_BRIDGE_PORT_ISOL, port_mask);
-		if (dsa_is_cpu_port(ds, i)) {
-			val |= PPE_BRIDGE_LRN_EN;
-			priv->port_brflags[i] |= BR_LEARNING;
-		}
 		regmap_update_bits(priv->regmap, PPE_PORT_BRIDGE_CTRL(i),
 				   PPE_BRIDGE_LRN_EN | PPE_BRIDGE_PORT_ISOL,
 				   val);
@@ -991,6 +1033,11 @@ static int qca_ppe_setup(struct dsa_switch *ds)
 
 	for (i = 1; i < num_ports; i++)
 		ppe_port_vsi_set(priv, i, 0);
+
+	scoped_guard(mutex, &priv->vlan_lock) {
+		dsa_switch_for_each_user_port(dp, ds)
+			ppe_flow_port_l3_if_init(priv, dp->index);
+	}
 
 	if (ppe_fdb_flush(priv))
 		dev_warn(ds->dev, "FDB flush timed out\n");
@@ -1030,6 +1077,8 @@ static int qca_ppe_port_change_mtu(struct dsa_switch *ds, int port,
 	struct qca_ppe_priv *priv = ds_to_priv(ds);
 
 	ppe_port_mtu_set(priv, port, new_mtu + ETH_HLEN + 2 * VLAN_HLEN);
+	if (dsa_is_user_port(ds, port))
+		ppe_flow_port_l3_if_mtu(priv, port, new_mtu);
 
 	return 0;
 }
@@ -1066,7 +1115,7 @@ static void qca_ppe_port_disable(struct dsa_switch *ds, int port)
 	ppe_port_queues_enable(priv, port, false);
 }
 
-static struct qca_ppe_bridge_vsi *
+struct qca_ppe_bridge_vsi *
 bridge_vsi_find(struct qca_ppe_priv *priv, struct net_device *br_dev)
 {
 	int i;
@@ -1108,6 +1157,7 @@ static void bridge_vsi_put(struct qca_ppe_priv *priv,
 	if (bvsi->refcount > 0)
 		return;
 
+	ppe_vp_bridge_down(priv, bvsi->br_dev);
 	ppe_flow_purge_vsi(priv, bvsi->vsi);
 	ppe_vsi_free(priv, bvsi->vsi);
 	bvsi->br_dev = NULL;
@@ -1150,8 +1200,13 @@ static int qca_ppe_port_bridge_join(struct dsa_switch *ds, int port,
 	priv->port_vsi[port] = bvsi->vsi;
 	priv->port_br_dev[port] = bridge.dev;
 
+	/* The port's own L3 interface would win over the bridge's: unbind it
+	 * before the port reaches the bridge's VSI.
+	 */
+	ppe_flow_port_l3_if_sync(priv, port);
 	ppe_port_vsi_set(priv, port, bvsi->vsi);
 	bridge_vsi_members_update(priv, bvsi);
+	ppe_vp_bridge_up(priv, bridge.dev);
 
 	return 0;
 }
@@ -1169,17 +1224,33 @@ static void qca_ppe_port_bridge_leave(struct dsa_switch *ds, int port,
 	if (!bvsi)
 		return;
 
+	/* The flows of a virtual port were built from one of the bridge's
+	 * switch ports, which may be this one.
+	 */
+	ppe_flow_drop_vp(priv, -1, bridge.dev);
 	priv->port_vsi[port] = 0;
 	priv->port_br_dev[port] = NULL;
-	ppe_port_vsi_set(priv, port, 0);
+	/* Bound, or in a private untagged VSI, before it leaves the bridge's
+	 * VSI, so its untagged frames never resolve VSI 0's interface, which
+	 * is not programmed.
+	 */
+	ppe_flow_port_l3_if_sync(priv, port);
+	if (!priv->port_untag_vsi[port])
+		ppe_port_vsi_set(priv, port, 0);
 	bridge_vsi_members_update(priv, bvsi);
 	bridge_vsi_put(priv, bvsi);
 }
 
 /* The entry is keyed on the VSI the frame will carry: a vid naming one of the
  * bridge's VLANs gives that VLAN's VSI, and the vid 0 a VLAN-unaware bridge
- * notifies with gives the bridge's own. A standalone port classifies into
- * VSI 0 whatever its tag.
+ * notifies with gives the bridge's own. A standalone port's entries go to
+ * VSI 0, where it classifies whatever its tag; while it carries a tagged
+ * uplink, its untagged frames are classified into a VSI of their own whose
+ * only other member is the CPU port, which they reach by flooding. The
+ * addresses DSA hands down for standalone ports
+ * all lead to the CPU port, and VSI 0 floods unknown unicast to the CPU port
+ * alone, so two ports with one address can share, or lose, their entry there
+ * without a frame going anywhere else.
  */
 static u32 ppe_fdb_vsi(struct qca_ppe_priv *priv, u16 vid, struct dsa_db db)
 {
@@ -2882,8 +2953,29 @@ void qca_ppe_port_mirror_del(struct dsa_switch *ds, int port,
 	ppe_mirror_put(priv, BIT(mirror->ingress));
 }
 
+/* The stack receives a frame the switch forwarded to the CPU port on the
+ * netdev of the port it came in on, as the tagger's receive names it. Called
+ * from the EDMA NAPI poll; the netdev lives as long as the switch.
+ */
+static struct net_device *ppe_port_dev(struct dsa_switch *ds, u32 port)
+{
+	struct dsa_port *dp;
+
+	if (port >= ds->num_ports)
+		return NULL;
+	dp = dsa_to_port(ds, port);
+	if (!dp || !dsa_port_is_user(dp))
+		return NULL;
+
+	return dp->user;
+}
+
 static const struct qca_edma_switch_ops qca_ppe_edma_ops = {
+	.flow_gso = ppe_flow_gso,
 	.flow_xmit = ppe_flow_xmit,
+	.port_dev = ppe_port_dev,
+	.vp_rx = ppe_vp_rx,
+	.tx_wake = ppe_shaper_tx_wake,
 };
 
 /* The QCA tag is what DSA and the conduit pass a port by; a frame the switch
@@ -3096,6 +3188,84 @@ static void ppe_ipq6018_mux_setup(struct qca_ppe_priv *priv)
 				   CPPE_PCS0_CH4_SEL);
 }
 
+/* Point the RCG behind a port clock at its PCS clock. On ipq6018 and
+ * ipq8074 every port clock is branch -> divider -> RCG, and of the two only
+ * the RCG can select the PCS. A GCC with another chain fails with -EINVAL
+ * rather than having some other clock reparented.
+ */
+static int ppe_port_clk_parent(struct clk *branch, struct device_node *pcs,
+			       int idx)
+{
+	struct of_phandle_args spec = {
+		.np = pcs,
+		.args_count = 1,
+		.args = { idx },
+	};
+	struct clk *parent, *div, *rcg;
+	int ret;
+
+	if (!branch)
+		return 0;
+
+	parent = of_clk_get_from_provider(&spec);
+	if (IS_ERR(parent))
+		return PTR_ERR(parent);
+
+	/* clk_has_parent() is true for a NULL clock, hence the NULL checks. */
+	div = clk_get_parent(branch);
+	rcg = div ? clk_get_parent(div) : NULL;
+	if (!rcg || clk_has_parent(div, parent) || !clk_has_parent(rcg, parent))
+		ret = -EINVAL;
+	else
+		ret = clk_set_parent(rcg, parent);
+	clk_put(parent);
+
+	return ret;
+}
+
+/* The bootloader can leave a port RCG on a source its frequency table never
+ * selects, and clk_set_rate() keeps it there whenever the rate already
+ * matches, so take both parents from the port's PCS before any rate is set.
+ * A later rate change that reaches the RCG keeps the PCS only where the
+ * frequency table offers it for that rate; for port 5 at the SGMII rates
+ * that takes the uniphy1 / 1 and / 5 configs in gcc-ipq6018.c and
+ * gcc-ipq8074.c.
+ */
+static int ppe_port_clk_parents(struct qca_ppe_priv *priv)
+{
+	struct device_node *ports_np, *port_np;
+	struct of_phandle_args pcs_args;
+	int ret = 0;
+	u32 port;
+
+	ports_np = ppe_ports_node(priv->ds.dev->of_node);
+
+	for_each_available_child_of_node(ports_np, port_np) {
+		if (of_property_read_u32(port_np, "reg", &port) ||
+		    port >= priv->data->num_ports)
+			continue;
+
+		if (of_parse_phandle_with_args(port_np, "pcs-handle",
+					       "#pcs-cells", 0, &pcs_args))
+			continue;
+
+		ret = ppe_port_clk_parent(priv->port_rx_clk[port], pcs_args.np,
+					  UNIPHY_CLK_RX);
+		if (!ret)
+			ret = ppe_port_clk_parent(priv->port_tx_clk[port],
+						  pcs_args.np, UNIPHY_CLK_TX);
+		of_node_put(pcs_args.np);
+		if (ret) {
+			of_node_put(port_np);
+			break;
+		}
+	}
+
+	of_node_put(ports_np);
+
+	return ret;
+}
+
 static const struct regmap_config ppe_regmap_cfg = {
 	.reg_bits = 32,
 	.reg_stride = 4,
@@ -3220,6 +3390,11 @@ static int qca_ppe_probe(struct platform_device *pdev)
 			return PTR_ERR(priv->port_rst[i]);
 	}
 
+	ret = ppe_port_clk_parents(priv);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret,
+				     "failed to set the port clock parents\n");
+
 	ppe_scheduler_init(priv);
 
 	ppe_mac_hw_init(priv);
@@ -3230,6 +3405,12 @@ static int qca_ppe_probe(struct platform_device *pdev)
 	ret = ppe_flow_offload_init(priv);
 	if (ret)
 		goto err_acl;
+
+	ret = ppe_vp_init(priv);
+	if (ret) {
+		ppe_flow_offload_exit(priv);
+		goto err_acl;
+	}
 
 	if (data->type == PPE_TYPE_IPQ6018)
 		ppe_ipq6018_mux_setup(priv);
@@ -3245,13 +3426,16 @@ static int qca_ppe_probe(struct platform_device *pdev)
 	}
 	ppe_debugfs_init(priv);
 	ppe_flow_debugfs_init(priv);
+	ppe_vp_debugfs_init(priv);
 
 	platform_set_drvdata(pdev, priv);
 
 	return 0;
 
 err_flow:
+	ppe_vp_stop(priv);
 	ppe_flow_offload_exit(priv);
+	ppe_vp_exit(priv);
 err_acl:
 	ppe_acl_exit(priv);
 	ppe_scheduler_exit(priv);
@@ -3264,11 +3448,13 @@ static void qca_ppe_remove(struct platform_device *pdev)
 
 	ppe_debugfs_exit(priv);
 	ppe_scheduler_unready(priv);
+	ppe_vp_stop(priv);
 	dsa_unregister_switch(&priv->ds);
 	/* After the switch is gone: unregistering its ports unbinds the
 	 * flowtable blocks, and the block release walks the flow table.
 	 */
 	ppe_flow_offload_exit(priv);
+	ppe_vp_exit(priv);
 	ppe_acl_exit(priv);
 	ppe_scheduler_exit(priv);
 }
@@ -3299,6 +3485,7 @@ static const struct ppe_data ipq8074_ppe_data = {
 	.num_gmacs		= 6,
 	.mru_mtu_ctrl_stride	= 0x8,
 	.loopback_port		= 7,
+	.first_vport		= 64,
 	.bm_phy_end		= 13,
 	.bm_internal_start	= 14,
 	.bm_group_buf		= 1400,
