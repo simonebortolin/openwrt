@@ -1,0 +1,78 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] fw4: distribute connections over MAP port sets
+
+The map protocol handler emits one SNAT rule per port set and protocol
+and marks them with connlimit_ports. fw4 accepts the option but ignores
+it, so the first rule always wins and only the first port set (e.g. 64
+of 4032 ports) is ever used: connections to one destination run out of
+source ports as soon as that set is exhausted.
+
+Give each rule of a group of alternative port sets a numgen selector
+taking 1/n of the new connections that reach it, n being the number of
+sets left, so new connections are spread evenly over all sets. The last
+rule of the group matches everything. Groups are formed by identical
+chain, family, protocol, addresses, ports and mark, so the selection
+follows the rules map.sh generates from the operator data.
+
+diff --git a/root/usr/share/firewall4/templates/redirect.uc b/root/usr/share/firewall4/templates/redirect.uc
+index 0615d15..22b4822 100644
+--- a/root/usr/share/firewall4/templates/redirect.uc
++++ b/root/usr/share/firewall4/templates/redirect.uc
+@@ -61,6 +61,8 @@
+ 	{{ fw4.concat(set.fields) }}{{
+ 		set.invert ? ' !=' : ''
+ 	}} @{{ set.name }} {%+ endfor -%}
++{%+ if (redirect.port_sets_left): -%}
++	numgen random mod {{ redirect.port_sets_left }} 0 {%+ endif -%}
+ {%+ if (redirect.log && redirect.log_limit): -%}
+ 	limit rate {{ redirect.log_limit.rate }}/{{ redirect.log_limit.unit }} log prefix {{ fw4.quote(redirect.log, true) }}
+ 		{%+ include("redirect.uc", { fw4, zone, redirect: { ...redirect, log: 0 } }) %}
+diff --git a/root/usr/share/ucode/fw4.uc b/root/usr/share/ucode/fw4.uc
+index c1ab2f5..03be0a6 100644
+--- a/root/usr/share/ucode/fw4.uc
++++ b/root/usr/share/ucode/fw4.uc
+@@ -891,6 +891,8 @@ return {
+ 		map(filter(this.state.ubus_rules, n => (n.type == "nat")), n => self.parse_nat(n));
+ 		this.cursor.foreach("firewall", "nat", n => self.parse_nat(n));
+ 
++		this.distribute_port_sets();
++
+ 
+ 		//
+ 		// Build list of includes
+@@ -1996,6 +1998,35 @@ return {
+ 		return filter(this.state.rules, r => (r.chain == chain));
+ 	},
+ 
++	/* Rules marked connlimit_ports are alternative port sets of one shared
++	 * address (MAP-E, MAP-T, lw4o6). SNAT is terminal, so without a selector
++	 * only the first set would ever be used. Let each rule take 1/n of the
++	 * connections that reach it, n being the number of sets left, which
++	 * spreads new connections evenly. The last rule matches everything. */
++	distribute_port_sets: function() {
++		let redirects = this.state.redirects ?? [],
++		    remaining = {};
++
++		for (let i = length(redirects) - 1; i >= 0; i--) {
++			let r = redirects[i];
++
++			if (!r.connlimit_ports || r.target != "snat" || !r.rport)
++				continue;
++
++			let key = sprintf("%J", [
++				r.chain, r.device, r.family, r.proto.name, r.raddr, r.mark,
++				r.saddrs_pos, r.saddrs_neg, r.saddrs_masked,
++				r.daddrs_pos, r.daddrs_neg, r.daddrs_masked,
++				r.sports_pos, r.sports_neg, r.dports_pos, r.dports_neg
++			]);
++
++			remaining[key] = (remaining[key] ?? 0) + 1;
++
++			if (remaining[key] > 1)
++				r.port_sets_left = remaining[key];
++		}
++	},
++
+ 	redirects: function(chain) {
+ 		return filter(this.state.redirects, r => (r.chain == chain));
+ 	},
