@@ -87,6 +87,21 @@
 		};
 	};
 
+	/*
+	 * Combo WAN: RJ-45/SFP share the same RGMII link to the external
+	 * Realtek RTL8211FS PHY.  The PHY switches between copper and fibre
+	 * internally (extension-page 0xa42); the SFP cage is wired to the
+	 * MT7621 hardware I2C controller for module identification (DDMI).
+	 * No external GPIO mux or SFP-control GPIOs were found in the
+	 * vendor firmware — RX-LOS and media-type switching are handled
+	 * entirely through PHY registers.
+	 */
+	sfp_wan: sfp0 {
+		compatible = "sff,sfp";
+		i2c-bus = <&i2c>;
+		maximum-power-milliwatt = <1000>;
+	};
+
 	/* USB: 5 releases the reset of the USB 2.0 hub, 8 enables USB 3.0 VBUS */
 	gpio-export {
 		compatible = "gpio-export";
@@ -312,11 +327,16 @@
 	clock-frequency = <50000000>;
 };
 
-/* WAN jack: external Realtek RTL8211F on gmac1, MDIO address 5 */
+/* WAN combo: RTL8211FS on gmac1, MDIO address 5, SFP via I2C */
 &mdio {
 	status = "okay";
 
 	wan_phy: ethernet-phy@5 {
 		reg = <5>;
+		sfp = <&sfp_wan>;
 	};
+};
+
+&i2c {
+	status = "okay";
 };

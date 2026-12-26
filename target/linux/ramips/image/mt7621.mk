@@ -2091,7 +2091,7 @@ define Device/keenetic_kn-1011
   DEVICE_VENDOR := Keenetic
   DEVICE_MODEL := KN-1011
   DEVICE_PACKAGES := kmod-mt7915-firmware kmod-usb3 kmod-phy-realtek \
-	kmod-ledtrig-network kmod-usb-ledtrig-usbport
+	kmod-sfp kmod-ledtrig-network kmod-usb-ledtrig-usbport
   IMAGES += factory.bin
   IMAGE/factory.bin := append-kernel | pad-to $$(KERNEL_SIZE) | \
 	append-ubi | check-size | zyimage -d 0x801011 -v "KN-1011"
