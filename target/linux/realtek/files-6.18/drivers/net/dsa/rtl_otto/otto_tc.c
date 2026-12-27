@@ -92,7 +92,8 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 			 BIT_ULL(FLOW_DISSECTOR_KEY_VLAN) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_IPV4_ADDRS) |
 			 BIT_ULL(FLOW_DISSECTOR_KEY_IPV6_ADDRS) |
-			 BIT_ULL(FLOW_DISSECTOR_KEY_PORTS);
+			 BIT_ULL(FLOW_DISSECTOR_KEY_PORTS) |
+			 BIT_ULL(FLOW_DISSECTOR_KEY_ICMP);
 	if (dissector->used_keys & ~supported_keys) {
 		dev_err(priv->dev, "unsupported TC keys: used_keys = 0x%llx\n",
 			dissector->used_keys & ~supported_keys);
@@ -230,7 +231,17 @@ static int otto_tc_parse_flow_rule(struct otto_dsa_priv *priv,
 		flow->rule.sport_m = match.mask->src;
 	}
 
-	/* TODO: ICMP */
+	if (flow_rule_match_key(rule, FLOW_DISSECTOR_KEY_ICMP)) {
+		struct flow_match_icmp match;
+
+		dev_dbg(priv->dev, "match ICMP\n");
+		flow_rule_match_icmp(rule, &match);
+		if (match.mask->id)
+			return -EOPNOTSUPP;
+		flow->rule.icmp_igmp = match.key->type << 8 | match.key->code;
+		flow->rule.icmp_igmp_m = match.mask->type << 8 | match.mask->code;
+	}
+
 	return 0;
 }
 
@@ -688,9 +699,9 @@ out_unlock:
 static int otto_tc_stats_flower(struct otto_dsa_priv *priv,
 				struct flow_cls_offload *cls_flower)
 {
-	struct rtl83xx_flow *flow;
-	unsigned long lastused = 0;
 	u32 total_packets, new_packets = 0;
+	struct rtl83xx_flow *flow;
+	u64 lastused = 0;
 	int err = 0;
 
 	dev_dbg(priv->dev, "reading flower rule stats\n");
@@ -720,6 +731,12 @@ static int otto_tc_stats_flower(struct otto_dsa_priv *priv,
 
 		new_packets = total_packets - flow->rule.last_packet_cnt;
 		flow->rule.last_packet_cnt = total_packets;
+
+		/* The TC core keeps the largest time, and on 32 bit jiffies starts
+		 * again at 0 five minutes after boot
+		 */
+		if (new_packets)
+			lastused = get_jiffies_64();
 	}
 
 	/* We have no byte counter, report packets only */
