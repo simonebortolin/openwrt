@@ -1,0 +1,25 @@
+# Build configuration for the openwrt-4-sky-with-sfp branch:
+# Keenetic KN-1011 (MT7621, 128 MiB NAND, combo RJ45/SFP WAN),
+# with MAP-T, SFP support and LuCI.
+CONFIG_TARGET_ramips=y
+CONFIG_TARGET_ramips_mt7621=y
+CONFIG_TARGET_MULTI_PROFILE=y
+CONFIG_TARGET_PER_DEVICE_ROOTFS=y
+CONFIG_TARGET_DEVICE_ramips_mt7621_DEVICE_keenetic_kn-1011=y
+CONFIG_TARGET_ROOTFS_INITRAMFS=y
+# LuCI with the Footstrap theme
+CONFIG_PACKAGE_luci=y
+CONFIG_PACKAGE_luci-ssl=y
+CONFIG_PACKAGE_luci-theme-footstrap=y
+# MAP-T / MAP-E / LW4over6
+CONFIG_PACKAGE_map=y
+CONFIG_PACKAGE_kmod-nat46=y
+CONFIG_PACKAGE_luci-proto-ipv6=y
+# WireGuard VPN
+CONFIG_PACKAGE_kmod-wireguard=y
+CONFIG_PACKAGE_wireguard-tools=y
+CONFIG_PACKAGE_luci-proto-wireguard=y
+CONFIG_PACKAGE_qrencode=y
+# SFP combo WAN
+CONFIG_PACKAGE_kmod-sfp=y
+CONFIG_PACKAGE_ethtool-full=y
