@@ -1,0 +1,24 @@
+#!/bin/sh /etc/rc.common
+
+START=11
+
+# The vendor firmware drives the fan from userspace. Use a fixed speed
+# (0-255) until a temperature based policy has been verified.
+FAN_PWM=160
+
+boot() {
+	local hwmon
+
+	[ "$(board_name)" = "ubnt,unifi-dream-router" ] || return 0
+
+	for hwmon in /sys/class/hwmon/hwmon*; do
+		[ "$(cat "$hwmon/name" 2>/dev/null)" = "lm63" ] || continue
+
+		echo 1 > "$hwmon/pwm1_enable"
+		echo "$FAN_PWM" > "$hwmon/pwm1"
+		return 0
+	done
+
+	logger -t fan_control "LM63 fan controller not found"
+	return 1
+}

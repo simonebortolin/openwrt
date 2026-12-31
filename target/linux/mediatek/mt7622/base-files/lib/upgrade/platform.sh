@@ -40,6 +40,11 @@ platform_do_upgrade() {
 		CI_ROOTPART="res1"
 		emmc_do_upgrade "$1"
 		;;
+	ubnt,unifi-dream-router)
+		CI_KERNPART="kernel"
+		CI_ROOTPART="root"
+		emmc_do_upgrade "$1"
+		;;
 	*)
 		default_do_upgrade "$1"
 		;;
@@ -67,7 +72,8 @@ platform_check_image() {
 	mediatek,mt7622-rfb1-ubi|\
 	netgear,wax206|\
 	smartrg,sdg-841-t6|\
-	totolink,a8000ru)
+	totolink,a8000ru|\
+	ubnt,unifi-dream-router)
 		nand_do_platform_check "$board" "$1"
 		return $?
 		;;
@@ -87,7 +93,8 @@ platform_copy_config() {
 			emmc_copy_config
 		fi
 		;;
-	smartrg,sdg-841-t6)
+	smartrg,sdg-841-t6|\
+	ubnt,unifi-dream-router)
 		emmc_copy_config
 		;;
 	esac

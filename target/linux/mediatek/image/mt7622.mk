@@ -481,6 +481,22 @@ define Device/ubnt_unifi-6-lr-v3-ubootmod
 endef
 TARGET_DEVICES += ubnt_unifi-6-lr-v3-ubootmod
 
+define Device/ubnt_unifi-dream-router
+  DEVICE_VENDOR := Ubiquiti
+  DEVICE_MODEL := UniFi Dream Router
+  DEVICE_DTS_CONFIG := udr@1
+  DEVICE_DTS := mt7622-ubnt-unifi-dream-router
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := kmod-mt7915-firmware kmod-ata-ahci-mtk kmod-hwmon-lm63 \
+	kmod-rtc-s35390a e2fsprogs f2fsck mkf2fs
+  KERNEL := kernel-bin | libdeflate-gzip | \
+	fit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
+  KERNEL_INITRAMFS := kernel-bin | libdeflate-gzip | \
+	fit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+endef
+TARGET_DEVICES += ubnt_unifi-dream-router
+
 define Device/xiaomi_redmi-router-ax6s
   DEVICE_VENDOR := Xiaomi
   DEVICE_MODEL := Redmi Router AX6S
