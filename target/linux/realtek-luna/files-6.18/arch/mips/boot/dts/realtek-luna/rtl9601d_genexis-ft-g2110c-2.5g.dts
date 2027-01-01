@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Genexis FiberTwist FT-G2110C-2.5G GPON ONT -- Realtek RTL9601D (die
+ * RTL9602C).  EXPERIMENTAL, NEVER BOOTED: a proof of concept in the way of
+ * the AFM0003, written from the stock firmwares only (C-5.7.0 flash dump,
+ * C-5.7.1 update images), without a serial log.
+ *
+ * Box ONT, 32 MB DDR2, 128 MB NAND, one 2.5GBaseT port through a Realtek
+ * RTL8221B PHY on HSGMII, no WiFi.  What the stock firmware shows:
+ *  - Luna SDK 3.3.0, Linux 3.18.24, switch driver dal_rtl9602c (librtk.so);
+ *  - the rtl8221b driver in the stock kernel; /etc/init.d/rc35 sets the PHY
+ *    LEDs through /proc/rtl8221b/phy (MMD registers 0xd032, 0xd034);
+ *  - LAN_SDS_MODE 5 in the default configuration;
+ *  - two optics variants on I2C port 1, told apart at boot by
+ *    /etc/scripts/genexis_bosa.sh: a Semtech GN25L95 (its own EEPROM, served
+ *    by bob_service.sh) or a UX3320 (host calibrated by rtkbosa from
+ *    /var/config/rtl-3320-backup.bin, in the config partition);
+ *  - GPIO 3 and 10 set as inputs at boot (buttons, assumed);
+ *  - the same NAND layout as the AFM0003 (see &spi_nor below).
+ *
+ * Bring-up as on the AFM0003: TFTP + bootm from RAM, no flash write.  The
+ * NAND controller is not supported yet on this SoC family, and the laser
+ * calibration of the UX3320 variant lives in that NAND.
+ *
+ * Copyright (C) 2027 Simone Bortolin
+ */
+
+/dts-v1/;
+
+#include "rtl9602c.dtsi"
+
+/ {
+	model = "Genexis FT-G2110C-2.5G (RTL9601D, console bring-up)";
+	compatible = "genexis,ft-g2110c-2.5g", "realtek,rtl9601d";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	/* 32 MB DDR2, two spans with PON packet pool holes, as on the other
+	 * 32 MB RTL9601D boards (F6005, X100DG, XZ005-G6).  UNVERIFIED here. */
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00000000 0x016ff000>, <0x01800000 0x006ff000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		pbo_ds: stock-reserved@16ff000 {
+			no-map;
+			reg = <0x016ff000 0x00101000>;
+		};
+
+		pbo_us: stock-reserved@1eff000 {
+			no-map;
+			reg = <0x01eff000 0x00101000>;
+		};
+	};
+
+	/* Optics on I2C port 1, GN25L95 or UX3320 (see above).  Self-managed:
+	 * no host calibration is attempted, the BOSA is left as the boot
+	 * loader leaves it.  The TX_DISABLE line is not known on this board:
+	 * GPIO 13 on the ODI DFP-34X, the Wave Fiber and the CIG boards, but
+	 * nothing in this stock firmware names it, so it is not claimed here
+	 * and the driver leaves the pin alone. */
+	pon-optics {
+		realtek,optics-self-managed;
+		realtek,i2c-bus = <1>;
+	};
+
+	/* ASSUMED: one 2.5GBaseT Ethernet UNI, the panel of the XZ005-G6 (the
+	 * same kind of box ONT); to be measured from a stock MIB dump. */
+	#include "rtl9601d_xz005g6-omci-uni.dtsi"
+};
+
+/* 32 MB RAM: the ring limit of the other 32 MB boards.  RTL8221B on HSGMII
+ * as on the XZ005-G6 and the G-97CP: SerDes mode and port 0, the boot
+ * loader's pinmux kept.  The PHY reset GPIO is not known, so it is not
+ * pulsed.  The WAN MAC offset is a placeholder. */
+&nic {
+	realtek,rx-ring-entries = <256>;
+	realtek,wan-mac-offset = <1>;
+	realtek,serdes-mode = <0x00>;
+	realtek,serdes-port = <0>;
+};
+
+/* 128 MiB NAND, NOT SPI-NOR: the SPI-NOR node of rtl9602c.dtsi goes.
+ *
+ * Stock layout, the same as the AFM0003 (mtd1-mtd7 measured from the C-5.7.0
+ * dump, mtd0 not in it; names from the stock update script, which looks up
+ * k0/r0 and k1/r1):
+ *   boot  env=128k  env2=128k  config=24M
+ *   k0=8M  r0=42.25M  k1=8M  r1=42.25M
+ * OpenWrt would take bank 0 (k0 + r0) and keep bank 1 for the stock firmware.
+ * Left for when CONFIG_LUNA_SPI_NAND is validated on the RTL9602C die. */
+&spi_nor {
+	status = "disabled";
+};
+
+/* US then DS, as luna_gpon reads them.  LED indices not known. */
+&gpon {
+	memory-region = <&pbo_us>, <&pbo_ds>;
+};

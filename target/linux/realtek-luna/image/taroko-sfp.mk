@@ -179,3 +179,24 @@ define Device/technicolor_afm0003
   DEVICE_PACKAGES := gpon-provision
 endef
 TARGET_DEVICES += technicolor_afm0003
+
+define Device/genexis_ft-g2110c-2.5g
+  DEVICE_VENDOR := Genexis
+  DEVICE_MODEL := FiberTwist FT-G2110C-2.5G
+  DEVICE_DTS := rtl9601d_genexis-ft-g2110c-2.5g
+  DEVICE_DTS_DIR := $(DTS_DIR)/realtek-luna
+  SOC := rtl9601d
+  # EXPERIMENTAL, never booted: written from the stock firmwares only.
+  # 128 MiB NAND, dual-bank, the AFM0003's layout (k0 = 8192k, r0 = 43264k);
+  # NAND is not validated on this SoC family, so bring-up is TFTP + bootm
+  # from RAM, no flash write, as on the AFM0003.
+  KERNEL_SIZE := $(call flash_kernel_size,8192k)
+  IMAGE_SIZE := 43264k
+  IMAGES := kernel.bin rootfs.bin sysupgrade.bin
+  IMAGE/kernel.bin := append-kernel | check-size $$(KERNEL_SIZE)
+  IMAGE/rootfs.bin := append-rootfs | pad-rootfs | check-size
+  IMAGE/sysupgrade.bin := append-rootfs | pad-rootfs | check-size | sysupgrade-tar rootfs=$$$$@ | append-metadata
+  # No WiFi.  Box ONT with 2.5GBaseT (RTL8221B PHY on HSGMII).
+  DEVICE_PACKAGES := gpon-provision
+endef
+TARGET_DEVICES += genexis_ft-g2110c-2.5g
