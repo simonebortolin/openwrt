@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Ubiquiti Wave Fiber ONU (UF-Wave-ONU): desktop GPON ONU, Realtek RTL9601D
+ * (die RTL9602C), 64 MB DDR2, 16 MiB Macronix SPI-NOR, one 2.5GBase-T port
+ * through a Realtek RTL8221B on HSGMII, Realtek RTL8290C BOSA.
+ *
+ * Imported from ubnt-wave-fiber-onu.dts of micallan17/open-wave-fiber-onu-fw
+ * (GPL-2.0-only, 2026 Allan & Contributors), which runs on this board, and
+ * adapted to this target's nodes.  From it: the RAM map and PON packet pools,
+ * the LEDs, the reset button, the flash map, the RTL8290C at 0x50 on I2C
+ * master 1 and its TX_DISABLE on GPIO 13 (high = no light).
+ *
+ * EXPERIMENTAL, never booted with this target.
+ *
+ * LASER OFF: the RTL8290C keeps its registers in SRAM and needs the host to
+ * load this unit's factory calibration (rtl8290c_dev0.data, 4096 bytes, in the
+ * read-only "hw" partition) before the laser may run.  This target has no
+ * RTL8290C driver yet, so GPIO 13 is held high below and the optics are
+ * declared self-managed, which keeps the RTL8290B code away from a chip that
+ * answers with the same 0x8290 id.  LAN and the console are what this image
+ * can bring up.
+ *
+ * Ethernet: the source drives the RTL8221B over a bit-banged MDIO (GPIO 26
+ * MDC, GPIO 27 MDIO, PHY address 5) with its reset on GPIO 10, active low.
+ * This target has no MDIO bus and its PHY reset property reaches GPIO bank 1
+ * only, so the PHY stays as the boot loader leaves it, as on the G-97CP.
+ */
+
+/dts-v1/;
+
+#include "rtl9602c.dtsi"
+#include "luna_onu_nor.dtsi"
+
+/ {
+	model = "Ubiquiti Wave Fiber ONU (RTL9601D, console bring-up)";
+	compatible = "ubnt,wave-fiber-onu", "realtek,rtl9601d";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	/* 64 MB, the PON packet pools of the source: DS at 0x02eff000, US at
+	 * 0x03eff000, 0x101000 each, the 32 MB boards' pattern one span up. */
+	memory@0 {
+		reg = <0x00000000 0x02eff000>, <0x03000000 0x00eff000>;
+	};
+
+	reserved-memory {
+		pbo_ds: stock-reserved@2eff000 {
+			no-map;
+			reg = <0x02eff000 0x00101000>;
+		};
+
+		pbo_us: stock-reserved@3eff000 {
+			no-map;
+			reg = <0x03eff000 0x00101000>;
+		};
+	};
+
+	/* The front panel, polarities as in the source. */
+	leds {
+		compatible = "gpio-leds";
+
+		led-pon1-white {
+			label = "white:pon1";
+			gpios = <&gpio0 3 1>;
+			default-state = "off";
+		};
+
+		led-pon2-white {
+			label = "white:pon2";
+			gpios = <&gpio1 3 1>;
+			default-state = "off";
+		};
+
+		led-pon3-white {
+			label = "white:pon3";
+			gpios = <&gpio0 0 1>;
+			default-state = "off";
+		};
+
+		led-pon1-red {
+			label = "red:pon1";
+			gpios = <&gpio1 8 1>;
+			default-state = "off";
+		};
+
+		led-pon2-red {
+			label = "red:pon2";
+			gpios = <&gpio1 9 0>;
+			default-state = "off";
+		};
+
+		led-pon3-red {
+			label = "red:pon3";
+			gpios = <&gpio0 5 0>;
+			default-state = "off";
+		};
+	};
+
+	/* The reset button: GPIO 19, pressed = low. */
+	keys {
+		button-reset {
+			gpios = <&gpio0 19 1>;	/* active low */
+		};
+	};
+
+	/* RTL8290C on I2C master 1 (through master 0 it reads zeros).  No
+	 * tx-disable here: the laser must not be released, see the hog below. */
+	pon-optics {
+		realtek,optics-self-managed;
+		realtek,i2c-bus = <1>;
+	};
+
+	#include "rtl9601d_cig-g97cp-omci-uni.dtsi"
+};
+
+/* TX_DISABLE held high = no light, until this target loads the RTL8290C
+ * calibration from "hw". */
+&gpio0 {
+	laser-tx-disable-hog {
+		gpio-hog;
+		gpios = <13 0>;
+		output-high;
+		line-name = "laser-tx-disable";
+	};
+};
+
+/* RTL8221B on HSGMII into switch port 0, as on the G-97CP. */
+&nic {
+	realtek,serdes-mode = <0x00>;
+	realtek,serdes-port = <0>;
+};
+
+/* 16 MiB SPI-NOR, the stock dual-bank layout (stock mtdparts on hack-gpon.org,
+ * the same in the source).  U-Boot boots k0 in place at 0x94080000 and takes
+ * the length from the uImage header.  The stock 2M k0 cannot hold this
+ * target's ~2.1 MiB kernel, so OpenWrt moves the k0/r0 boundary inside bank 0
+ * (0x080000-0x7b0000, 7360K): k0 3M, r0 4288K.  Bank 1 keeps the stock
+ * firmware; oops, rr, data, hw and sec stay where they are. */
+&spi_nor {
+	reg = <0x14000000 0x1000000>, <0x18001200 0x10>;
+
+	partitions {
+		partition@44000 {
+			reg = <0x044000 0x03c000>;	/* 240K config (jffs2) */
+		};
+		partition@80000 {
+			label = "k0";
+			reg = <0x080000 0x300000>;	/* 3M kernel */
+		};
+		partition@380000 {
+			label = "r0";
+			reg = <0x380000 0x430000>;	/* 4288K rootfs + rootfs_data */
+			linux,rootfs;
+		};
+		partition@830000 {
+			label = "k1";
+			reg = <0x830000 0x200000>;	/* stock kernel, bank 1 */
+			read-only;
+		};
+		partition@a30000 {
+			label = "r1";
+			reg = <0xa30000 0x530000>;	/* stock rootfs, bank 1 */
+			read-only;
+		};
+		partition@7b0000 {
+			label = "oops";
+			reg = <0x7b0000 0x070000>;	/* stock mtdoops */
+			read-only;
+		};
+		partition@820000 {
+			label = "rr";
+			reg = <0x820000 0x010000>;	/* stock reboot reason */
+			read-only;
+		};
+		partition@f60000 {
+			label = "data";
+			reg = <0xf60000 0x080000>;	/* stock /var/data */
+			read-only;
+		};
+		partition@fe0000 {
+			/* Factory data: rtl8290c_dev0.data, this unit's RTL8290C calibration. */
+			label = "hw";
+			reg = <0xfe0000 0x010000>;
+			read-only;
+		};
+		partition@ff0000 {
+			label = "sec";
+			reg = <0xff0000 0x010000>;
+			read-only;
+		};
+	};
+};

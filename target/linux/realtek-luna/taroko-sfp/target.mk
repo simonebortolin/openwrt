@@ -14,7 +14,7 @@ CFLAGS:=-Os -pipe -mno-branch-likely -mips32 -mtune=mips32 -fno-schedule-insns2 
 define Target/Description
 	Build firmware images for single-port Realtek Luna GPON ONUs without WiFi:
 	SFP modules (X100DG, UF-Instant, AFM0003 / LXT-010S-H / LTE3415-SH+) and box ONTs
-	(ZTE F6005, Genexis FT-G2110C-2.5G).  Same RLX "Taroko" core as the taroko subtarget, but the
+	(ZTE F6005, Genexis FT-G2110C-2.5G, Ubiquiti Wave Fiber ONU).  Same RLX "Taroko" core as the taroko subtarget, but the
 	kernel is built WITHOUT PCI, WiFi and flow offload, so the compressed
 	image fits the 2240 KiB kernel partition on the RTL9601D boards.
 endef

@@ -143,6 +143,31 @@ define Device/ubnt_uf-instant
 endef
 TARGET_DEVICES += ubnt_uf-instant
 
+define Device/ubnt_wave-fiber-onu
+  DEVICE_VENDOR := Ubiquiti
+  DEVICE_MODEL := Wave Fiber ONU
+  DEVICE_ALT0_VENDOR := Ubiquiti
+  DEVICE_ALT0_MODEL := UF-Wave-ONU
+  DEVICE_DTS := rtl9601d_ubnt-wave-fiber-onu
+  DEVICE_DTS_DIR := $(DTS_DIR)/realtek-luna
+  SOC := rtl9601d
+  # EXPERIMENTAL, never booted with this target: the board tree comes from
+  # micallan17/open-wave-fiber-onu-fw, which runs on it.
+  # 16 MiB SPI-NOR, the stock dual-bank layout; the stock 2M k0 is too small,
+  # so bank 0 (0x080000-0x7b0000) is split again, U-Boot boots k0 in place:
+  #   k0 = 0x300000 (3072k) at 0x80000, r0 = 0x430000 (4288k) at 0x380000,
+  # bank 1 keeps the stock firmware.
+  KERNEL_SIZE := $(call flash_kernel_size,3072k)
+  IMAGE_SIZE := 4288k
+  IMAGES := kernel.bin rootfs.bin sysupgrade.bin
+  IMAGE/kernel.bin := append-kernel | check-size $$(KERNEL_SIZE)
+  IMAGE/rootfs.bin := append-rootfs | check-size
+  IMAGE/sysupgrade.bin := append-rootfs | pad-rootfs | check-size | sysupgrade-tar rootfs=$$$$@ | append-metadata
+  # RTL8290C BOSA: no driver here yet, the laser is held off (see the tree).
+  DEVICE_PACKAGES := gpon-provision
+endef
+TARGET_DEVICES += ubnt_wave-fiber-onu
+
 define Device/tplink_xz005-g6
   DEVICE_VENDOR := TP-Link
   DEVICE_MODEL := XZ005-G6
