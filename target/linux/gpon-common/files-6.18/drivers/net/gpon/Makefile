@@ -21,6 +21,9 @@ obj-$(CONFIG_GPON_OMCI_DIAG) += gpon_omci_diag.o
 obj-$(CONFIG_GPON_GEM_DIAG) += gpon_gem_diag.o
 obj-$(CONFIG_GPON_OLT_DIAG) += gpon_olt_diag.o
 
+# What an ONU shell shows of its control plane: /proc/gpon_log, /proc/gpon_timing, gponmon0.
+obj-$(CONFIG_GPON_ONU_LOG) += gpon_log.o gpon_mon.o gpon_timing.o
+
 # G.984.3 PLOAM activation FSM (O1..O7).
 obj-y += gpon_ploam.o
 
@@ -34,14 +37,19 @@ obj-$(CONFIG_GPON_REGSEQ) += gpon_regseq.o
 # The OLT role: only an OLT target selects it.
 obj-$(CONFIG_GPON_OLT_ROLE) += gpon_olt_ploam.o
 obj-$(CONFIG_GPON_OLT_ROLE) += gpon_olt_omci.o
+obj-$(CONFIG_GPON_OLT_ROLE) += gpon_olt_hgu.o
 obj-$(CONFIG_GPON_OLT_ROLE) += gpon_olt_platform.o
 obj-$(CONFIG_GPON_OLT_ROLE) += gpon_olt_port.o
+obj-$(CONFIG_GPON_OLT_ROLE) += gpon_olt_upgrade.o
 obj-$(CONFIG_GPON_OLT_MAC) += gpon_olt_mac.o
 obj-$(CONFIG_GPON_OLT_MAC) += gpon_olt_pon.o
+obj-$(CONFIG_GPON_OLT_NODE) += gpon_olt_node.o gpon_olt_node_net.o gpon_olt_pon.o
+obj-$(CONFIG_RTL8277C_NODE) += rtl8277c_node.o rtl8277c_node_boot.o
 obj-$(CONFIG_GPON_OLT_ZTE) += gpon_olt_zte.o
 obj-$(CONFIG_ZX279200) += zx279200.o
 CFLAGS_zx279200.o += -I$(srctree)/drivers/net/flowcore
 CFLAGS_gpon_olt_pon.o += -I$(srctree)/drivers/net/flowcore
+CFLAGS_gpon_olt_node_net.o += -I$(srctree)/drivers/net/flowcore
 
 # Flow offload (uses Linux's flow-offload API, so gated: a board with no engine carries none of it).
 obj-$(CONFIG_GPON_FLOW_OFFLOAD) += gpon_flow.o

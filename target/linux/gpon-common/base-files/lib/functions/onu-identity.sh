@@ -53,19 +53,117 @@ unit_volume() {
 	return 1
 }
 
-# One field of this unit's factory config partition into FACTORY_VALUE. Returns 0
-# with it, 1 when the unit has none, 3 when the partition stayed unreadable: "no
+# One field of this unit's factory config into FACTORY_VALUE: the vendor config UBI volume
+# when the unit has one (Cortina ubi_Config), else the factory config partition (Luna).
+# Returns 0 with it, 1 when the unit has none, 3 when the store stayed unreadable: "no
 # value" and "read failed" are two answers, so a failed read is asked again.
 factory_get() {
 	local try=1 rc
 	while :; do
-		FACTORY_VALUE=$(${ONU_RTK_FACTORY:-/usr/sbin/rtk_factory} -p config "$1" 2>/dev/null)
+		if unit_volume ubi_Config > /dev/null; then
+			FACTORY_VALUE=$(config_volume_get "$1")
+		else
+			FACTORY_VALUE=$(${ONU_RTK_FACTORY:-/usr/sbin/rtk_factory} -p config "$1" 2>/dev/null)
+		fi
 		rc=$?
 		case "$rc" in 0|1) return "$rc" ;; esac
 		[ "$try" -lt "${ONU_FACTORY_TRIES:-5}" ] || return 3
 		try=$((try + 1))
 		sleep 1
 	done
+}
+
+# Runs "$@" with the vendor config UBI volume mounted read-only at $CONFIG_DIR; returns its
+# status, 3 when the volume does not mount. The volume is never written.
+config_volume_with() {
+	local rc
+	CONFIG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/.onu_config.XXXXXX") || return 3
+	if mount -t ubifs -o ro "$(unit_volume ubi_Config)" "$CONFIG_DIR" 2>/dev/null; then
+		"$@"
+		rc=$?
+		umount "$CONFIG_DIR" || rc=3
+	else
+		rc=3
+	fi
+	rmdir "$CONFIG_DIR"
+	return "$rc"
+}
+
+# CONFIG_VALUE = key $2 of $CONFIG_DIR/$1 (empty when absent); 3 when the file is unreadable.
+config_value() {
+	[ -r "$CONFIG_DIR/$1" ] || return 3
+	CONFIG_VALUE=$(sed -n "s/.*Name=\"$2\"[^V]*Value=\"\([^\"]*\)\".*/\1/p" "$CONFIG_DIR/$1" | head -n 1)
+}
+
+# One rtk_factory verb from the vendor config UBI volume (Cortina: its XML MIB in a UBIFS,
+# the hardware half in config_hs.xml); the stock AP is the 2.4 GHz radio's, MIB radio 1.
+# Prints the value; returns 1 when the unit has none, 3 when the volume does not mount.
+config_volume_get() {
+	local file=config_hs.xml key v
+	case "$1" in
+	mac) key=ELAN_MAC_ADDR ;;
+	sn) key=GPON_SN ;;
+	wlan_ssid) key=DEFAULT_WLAN_SSID ;;
+	wlan_psk) key=DEFAULT_WLAN_WPAKEY ;;
+	customer_wlan_ssid) file=config.xml key=WLAN1_SSID ;;
+	customer_wlan_psk) file=config.xml key=WLAN1_WPA_PSK ;;
+	*) return 1 ;;
+	esac
+	config_volume_with config_value "$file" "$key" || return 3
+	v=$CONFIG_VALUE
+	[ -n "$v" ] || return 1
+	case "$1:$v" in
+	mac:[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])
+		v=$(echo "$v" | sed 's/../&:/g; s/:$//') ;;
+	esac
+	printf '%s\n' "$v"
+}
+
+# This unit's WiFi calibration for vendor radio $1 (its PCIe controller) into file $2: an
+# rtw89 efuse overlay (rtk_factory wlan_cal). 1 when the unit has none, 3 when unreadable.
+unit_wifi_cal() {
+	unit_volume ubi_Config > /dev/null || return 1
+	config_volume_with wifi_cal_from_config "$1" "$2"
+}
+
+wifi_cal_from_config() {
+	${ONU_RTK_FACTORY:-/usr/sbin/rtk_factory} wlan_cal "$CONFIG_DIR/config_hs.xml" "$1" "$2"
+}
+
+# This unit's LABEL WiFi pair into WIFI_SSID/WIFI_PSK (operator 2026-10-16): the factory
+# default when it names this unit (its SSID carries the MAC's last 4 hex digits of $1),
+# else the stock AP while untouched (it names this unit AND keeps the factory key); a
+# vendor's bare default ("HS", "FTTH") or a pair a customer chose never is. Both empty
+# when the unit has none. Returns 3 with WIFI_UNREAD=<field> when a store stayed
+# unreadable. The key is never logged.
+unit_wifi_label() {
+	local tail fpsk s p
+	tail=$(printf '%s' "$1" | tr -d ':' | tr 'a-f' 'A-F' | cut -c9-12)
+	WIFI_SSID= WIFI_PSK= WIFI_UNREAD=
+	wifi_pair wlan_ssid wlan_psk || return 3
+	fpsk=$p
+	if wifi_is_label "factory default"; then
+		WIFI_SSID=$s WIFI_PSK=$p
+		return 0
+	fi
+	wifi_pair customer_wlan_ssid customer_wlan_psk || return 3
+	[ -n "$fpsk" ] && [ "$p" = "$fpsk" ] && wifi_is_label "stock AP" && WIFI_SSID=$s WIFI_PSK=$p
+	return 0
+}
+
+wifi_pair() {
+	factory_get "$1" || [ $? = 1 ] || { WIFI_UNREAD=$1; return 1; }
+	s=$FACTORY_VALUE
+	factory_get "$2" || [ $? = 1 ] || { WIFI_UNREAD=$2; return 1; }
+	p=$FACTORY_VALUE
+}
+
+wifi_is_label() {
+	case "$s$p" in *\'*) return 1 ;; esac
+	[ -n "$s" ] && [ "${#p}" -ge 8 ] || return 1
+	case "$(printf '%s' "$s" | tr 'a-f' 'A-F')" in *"$tail"*) return 0 ;; esac
+	logger -t onu-wifi "$1 SSID '$s' does not name this unit (no $tail): not served"
+	return 1
 }
 
 # This unit's MAC in the operator's order (2026-10-01): its factory config
@@ -106,8 +204,11 @@ owrt_version() {
 }
 
 # The OMCI identity fields the GPON driver takes, read from the driver itself (the
-# core's OMCI_ID_LIST): a field added there needs nothing in any script.
+# core's OMCI_ID_LIST): a field added there needs nothing in any script. Luna's own
+# parameter first: its /proc/gpon is a diagnostic dump (1.1 s of BOSA reads on the X111W).
 omci_id_fields() {
+	local p=${ONU_OMCI_FIELDS:-/sys/module/luna_gpon/parameters/omci_id_fields}
+	[ -r "$p" ] && cat "$p" && return 0
 	sed -n 's/^omci_id_fields: //p' "${GPON_PROC:-/proc/gpon}" 2>/dev/null
 }
 

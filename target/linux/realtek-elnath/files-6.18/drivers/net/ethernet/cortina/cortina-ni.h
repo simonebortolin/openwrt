@@ -11,12 +11,18 @@
 #include <linux/netdevice.h>
 #include <linux/phy.h>
 #include <linux/spinlock.h>
+#include <linux/syscon_shared_bits.h>
 #include <linux/timer.h>
 #include <linux/types.h>
 #include <linux/workqueue.h>
 
 #include "cortina-ni-regs.h"
+#include "eth_tx_hang.h"
+#include "eth_port_netdev.h"
+#include "eth_regs_dump.h"
 #include "eth_rx_geom.h"	/* the one RX frame geometry, chains included */
+#include "restart_budget.h"
+
 
 /* platform driver name; also what `ethtool -i` reports */
 #define CA_NI_DRV_NAME		"cortina-ni"
@@ -35,6 +41,7 @@ struct dentry;
  * definition is further down, and a struct first named inside a parameter list
  * is a DIFFERENT type scoped to that declaration */
 struct cortina_ni;
+struct l2f;
 struct seq_file;
 
 /* ★★ THE NI_HV COUNTER BLOCK IS READ-AND-CLEAR: IT HAS ...
@@ -45,6 +52,10 @@ enum cortina_ni_nihv_cnt {
 	CA_NI_NIHV_L3QM_TX,		/* 0xaa10 NI_HV L3QM TX_PKT_CNT       */
 	CA_NI_NIHV_MCE_RX,		/* 0xaa3c NI_HV iface +0x80 RX_PKT_CNT */
 	CA_NI_NIHV_DMA_RX,		/* 0xaa7c NI_HV iface +0xc0 RX_PKT_CNT */
+	CA_NI_NIHV_L2TM_RX,		/* L2TM BM: added up only where CA_NI_L2TM_BM_PCNT_CLEARS */
+	CA_NI_NIHV_L2TM_TX,
+	CA_NI_NIHV_QM_RX,		/* QM: added up only where CA_NI_QM_PCNT_CLEARS */
+	CA_NI_NIHV_QM_TX,
 	CA_NI_NIHV_CNT_COUNT,
 };
 
@@ -52,6 +63,11 @@ enum cortina_ni_nihv_cnt {
  * dev/MEASURED-cortina-ni.h.md sec 29. */
 void cortina_ni_nihv_sample(struct cortina_ni *ni,
 			    u64 out[CA_NI_NIHV_CNT_COUNT]);
+/* -> the word at @off: from @sample when it is a counted one (a second read would lose counts), else read now */
+u32 cortina_ni_sampled_readl(struct cortina_ni *ni, const u64 *sample, u32 off);
+bool cortina_ni_decoded(u32 off);
+/* -> the NI word at @off, ~0 (COULD NOT ASK) for a word this SoC does not decode */
+#define cortina_ni_stat_readl(ni, off)	(cortina_ni_decoded(off) ? readl((ni)->win[CA_NI_WIN_NI] + (off)) : ~0u)
 
 /* The curated NI-window register snapshot, published through ...
  * dev/MEASURED-cortina-ni.h.md sec 2. */
@@ -63,7 +79,7 @@ void cortina_ni_regdump_entry(unsigned int i, const char **name, u32 *off);
 
 /* Read one per-port NI RX MIB counter through the indirect ...
  * dev/MEASURED-cortina-ni.h.md sec 3. */
-u32 cortina_ni_rx_mib_read(struct cortina_ni *ni, u32 port, u32 cnt_id);
+u32 cortina_ni_mib_read(struct cortina_ni *ni, u32 access, u32 port, u32 cnt_id);
 
 /* The values `ethtool -d` structurally cannot carry, so they ...
  * dev/MEASURED-cortina-ni.h.md sec 30. */
@@ -86,6 +102,12 @@ void cortina_ni_uni_port_glb_rmw(struct cortina_ni *ni, unsigned int port,
 
 /* Drive one UNI's administrative state. -> 0 applied, ... -- dev/MEASURED-cortina-ni.h.md sec 4. */
 int cortina_ni_uni_admin_set(unsigned int port, bool locked);
+
+/* The link one UNI's GPHY runs. -> 0, or -errno: it could not be read. Sleeps (MDIO). */
+int cortina_ni_uni_link_get(unsigned int port, bool *up, unsigned int *mbps, bool *full);
+
+/* @moved is called when a LAN port's link moves and must only schedule; NULL withdraws it, no call left running. */
+void cortina_ni_uni_link_hook_set(void (*moved)(void));
 
 /* Withdraw the published NI before devres frees it. */
 /* Publish the NI for the paths that reach it without a handle.  Called ONCE,
@@ -114,6 +136,7 @@ struct cortina_ni_txq {
 	u16		wptr;		/* next descriptor to fill (SW) */
 	u16		finished;	/* oldest un-reclaimed descriptor */
 	spinlock_t	lock;		/* xmit vs. reclaim-timer (both BH) */
+	bool		frozen;		/* the DMA-LSO reset owns the ring (under lock) */
 	struct {
 		struct sk_buff	*skb;
 		dma_addr_t	addr;
@@ -138,6 +161,7 @@ struct cortina_ni_tx {
 	struct cortina_ni_txq	txq[CA_NI_TX_NUM_VPS];
 	struct timer_list	reclaim_timer;
 	struct work_struct	announce_work;	/* gratuitous ARP on link-up */
+	struct eth_tx_hang	lso;		/* DMA-LSO hang recovery, from DT cortina,dma-lso-* */
 	bool			announced;
 	u64			drop_nomap;
 	u64			drop_linearize;
@@ -221,7 +245,8 @@ struct cortina_ni_rx {
 	/* CPU-pool DRAM region (EQ5+EQ6, cpu_eq=0, HW self-populating): the RMU0
 	 * admits a CPU-dest frame into a buffer here; NAPI reads it via the phys
 	 * offset (bufPA - cpu_dram_dma) and the HW recycles the bid on the EPP
-	 * read-pointer advance.  Mapped WC, so no per-frame map/sync. */
+	 * read-pointer advance.  Mapped WB (cached) on the RTL9607F, WC on the
+	 * RTL8277C; the cached map is invalidated per frame by dcache_inval_poc(). */
 	void			*cpu_dram;
 	dma_addr_t		cpu_dram_dma;
 	/* legacy CPU-push bookkeeping, from before the CPU pools ...
@@ -325,6 +350,8 @@ struct cortina_ni {
 	struct device		*dev;
 	void __iomem		*win[CA_NI_WIN_COUNT];
 	size_t			winsz[CA_NI_WIN_COUNT];	/* mapped size, 0 = absent */
+	bool			ne_stock;	/* stock's NE state applied from DT: no hand init over it */
+	bool			dma_stock;	/* the same for the DMA-LSO window (cortina,dma-stock) */
 	void __iomem		*peri;	/* hardcoded 4K block @0xf4329000 */
 	struct cortina_ni_peek	peek;
 	struct cortina_ni_gsram	gsram;
@@ -333,8 +360,14 @@ struct cortina_ni {
 	u16			gphy_page[CA_NI_GPHY_COUNT];
 	/* internal-GPHY SRAM firmware applied, per bank (one-shot per boot) */
 	bool			gphy_patched[CA_NI_GPHY_COUNT];
+	bool			gphy_uc_patch;	/* DT cortina,gphy-uc-patch: the APRO uC patch/establish/cal path */
+	bool			my_mac_cam_on;	/* DT cortina,my-mac-cam present */
+	bool			fdb_key_scind;	/* DT cortina,fdb-key-scind: FDB keys carry scind 1 */
+	u32			my_mac_cam[2];	/* its <access entry>: the L3 CAM MAC-DA entry keyed on our MAC */
 	struct cortina_ni_tx	*tx;
 	struct cortina_ni_rx	*rx;
+	struct eth_port_set	ports;	/* front-panel socket netdevs, by NI port (eth_port_netdev.h) */
+	struct l2f		*l2flow;	/* RTL8277C: the sockets' flower offload, NULL = none */
 	/* NI_HV read-and-clear counter totals - see cortina_ni_nihv_sample().
 	 * The lock is what makes "one reader" true when two files are cat'ed
 	 * at the same moment: the sample and the fold are one critical section,
@@ -344,6 +377,14 @@ struct cortina_ni {
 	/* debugfs root (the bounded arbitrary-offset peek + the ethtool -d
 	 * decode map); NULL when debugfs is not built in */
 	struct dentry		*dbgfs;
+	struct syscon_shared	glb_rst;	/* GLB +0xa0 block_reset, shared with other reset owners */
+#ifdef CONFIG_CORTINA_NI_RTL8277C
+	struct ca_gphy_state {
+		bool			up;	/* reset and patched once */
+		u16			latch[CA_NI_GPHY_COUNT];	/* the last fault latch read */
+		struct restart_budget	budget;
+	} gphy_state;
+#endif
 };
 
 /* DS PON control-frame hand-off: the NI CPU-RX path ... -- dev/MEASURED-cortina-ni.h.md sec 12. */
@@ -372,6 +413,25 @@ netdev_tx_t cortina_ni_pon_data_tx(struct sk_buff *skb,
 				   struct net_device *ndev);
 
 int cortina_ni_tx_probe(struct cortina_ni *ni);
+/* the L3QM no-buffer monitor, when the DT has the NI's "qm-monitor" child (cortina-ni-qmmon.c) */
+int cortina_ni_qmmon_probe(struct cortina_ni *ni);
+/* The front-panel sockets the DT declares, as netdevs riding eth0 (allocated after eth0). */
+int cortina_ni_ports_probe(struct cortina_ni *ni);
+void cortina_ni_xfi_interfaces(void *owner, unsigned int port, struct device_node *np, unsigned long *ifaces);
+int cortina_ni_xfi_config(void *owner, unsigned int port, struct device_node *np, phy_interface_t iface);
+bool cortina_ni_xfi_link(void *owner, unsigned int port);
+extern const struct eth_port_stats cortina_ni_xfi_stats;
+void cortina_ni_xfi_pause_get(struct cortina_ni *ni, bool *tx, bool *rx);
+void cortina_ni_xfi_pause_set(struct cortina_ni *ni, bool tx, bool rx);
+extern const struct eth_reg_range cortina_ni_xfi_regs[];
+int cortina_ni_rate_limit(void *owner, unsigned int port, bool egress, u32 kbps);
+int cortina_ni_mirror(void *owner, unsigned int port, bool egress, unsigned int dest, bool on);
+int cortina_ni_storm_limit(void *owner, unsigned int port, enum eth_storm storm, const struct eth_police *limit);
+/* RTL8277C: tc flower MAC pairs to the L3FE main hash (cortina-ni-l2flow.c) */
+int cortina_ni_l2flow_probe(struct cortina_ni *ni);
+int cortina_ni_l2flow(void *owner, unsigned int port, struct flow_cls_offload *f);
+/* RTL8277C: the internal PHYs' bring-up and fault recovery, from the 1 Hz tick (cortina-ni-gphy.c) */
+void cortina_ni_gphy_tick(struct cortina_ni *ni);
 /*
  * Close the PON TX entry and take the netdev down WHILE the rx and l3e
  * contexts still exist. See cortina_ni_teardown() for why the order matters.
@@ -387,7 +447,7 @@ int cortina_ni_rx_probe(struct cortina_ni *ni);
 /* CPU->LAN egress port binding (cortina-ni-tx.c), driven from ...
  * dev/MEASURED-cortina-ni.h.md sec 16. */
 void cortina_ni_lan_tx_learn(struct cortina_ni *ni, const u8 *sa, u32 lspid);
-void cortina_ni_lan_tx_link_set(struct cortina_ni *ni, u32 link);
+bool cortina_ni_lan_tx_link_set(struct cortina_ni *ni, u32 link);	/* -> true when the set moved */
 
 /* Front-panel per-RJ45 link lamps (cortina-ni-leds.c), the ...
  * dev/MEASURED-cortina-ni.h.md sec 17. */
@@ -396,11 +456,11 @@ void cortina_ni_leds_link_set(u32 link);
 
 /* Program a static L2FE FDB entry {mac -> ldpid} and return ...
  * dev/MEASURED-cortina-ni.h.md sec 18. */
-int cortina_ni_l2fe_fdb_add_idx(void __iomem *base, const u8 *mac, u32 ldpid);
+int cortina_ni_l2fe_fdb_add_idx(void __iomem *base, const u8 *mac, bool scind, u32 ldpid);
 
 /* LOOK UP {mac} in the L2FE FDB - no table write - and report ...
  * dev/MEASURED-cortina-ni.h.md sec 19. */
-int cortina_ni_l2fe_fdb_lookup_idx(void __iomem *base, const u8 *mac,
+int cortina_ni_l2fe_fdb_lookup_idx(void __iomem *base, const u8 *mac, bool scind,
 				   u32 *ldpid_out);
 
 /* L3FE main-hash flow engine (nf_flow_table HW offload backend
@@ -418,10 +478,10 @@ void cortina_ni_flowoffload_quiesce(void);
  * succeeded; the GPON driver keys the DS data-GEM PDC route on it (LDPID
  * L3_WAN into the L3FE vs the proven CPU_0 + FE-bypass delivery). */
 bool cortina_ni_hw_l3_fwd_active(void);
-/* per-L3-interface T2 admission (CAM + LPB an-mask + pri-6 routed CLS rules,
- * cortina-l3fe.c); re-applied from the link-up cls_init re-run under the
- * hw_l3_fwd gate because the my-MAC/STG0 re-init rewrites the LPB words. */
-int cortina_l3fe_intf_add(void __iomem *ne, const u8 *lan_mac);
+/* Write the router MACs' CAM rows and static FDB entries, again at each link-up; the old MACs' entries stay */
+int cortina_ni_router_macs_apply(void);
+/* gpon0, whose MAC is the WAN router MAC (NULL = it goes away) */
+void cortina_ni_router_wan_set(struct net_device *ndev);
 /* LIVE PON data-path identity push (GPON -> offload backend): ...
  * dev/MEASURED-cortina-ni.h.md sec 21. */
 void cortina_ni_gpon_data_path_set(u16 gem_id, u8 tcont_idx);
@@ -436,10 +496,6 @@ int cortina_ni_wan_pppoe_session_set(u16 session);
 extern bool cortina_ni_pppoe_punt_check;
 #define cortina_ni_pppoe_punt_armed()	READ_ONCE(cortina_ni_pppoe_punt_check)
 void cortina_ni_pppoe_punt_inspect(const u8 *f, unsigned int len);
-/* refresh the backend's probe-time router-MAC shadow when the netdev MAC
- * changes (the HW consumers - FDB/comparator/FIELD-CAM - are re-programmed
- * by cortina_ni_rx_mac_rearm, which is the only caller) */
-void cortina_ni_flowoffload_router_mac_set(const u8 *mac);
 /* The offload engine's countable quantities, for `ethtool ...
  * dev/MEASURED-cortina-ni.h.md sec 25. */
 enum cortina_ni_l3fe_stat {
@@ -479,9 +535,12 @@ static inline bool cortina_ni_hw_l3_fwd_active(void)
 {
 	return false;
 }
-static inline int cortina_l3fe_intf_add(void __iomem *ne, const u8 *lan_mac)
+static inline int cortina_ni_router_macs_apply(void)
 {
 	return 0;
+}
+static inline void cortina_ni_router_wan_set(struct net_device *ndev)
+{
 }
 static inline void cortina_ni_gpon_data_path_set(u16 gem_id, u8 tcont_idx)
 {
@@ -501,18 +560,12 @@ static inline void cortina_ni_pppoe_punt_inspect(const u8 *f, unsigned int len)
  * dev/MEASURED-cortina-ni.h.md sec 26. */
 static inline void cortina_ni_flowoffload_exit(void) { }
 static inline void cortina_ni_flowoffload_quiesce(void) { }
-
-static inline void cortina_ni_flowoffload_router_mac_set(const u8 *mac)
-{
-}
 #endif
 void cortina_ni_rx_open(struct cortina_ni *ni);
 void cortina_ni_rx_stop(struct cortina_ni *ni);
 void cortina_ni_rx_link_up(struct cortina_ni *ni);	/* phylib link-up hook */
-/* re-key the MAC-keyed admission/offload tables (L2FE FDB, my-MAC comparator,
- * PP FIELD-CAM, offload router-MAC shadow) from the current dev_addr; called
- * from .ndo_set_mac_address (netifd applies the factory MAC after the last
- * link-up re-arm).  hw_l3_fwd-gated no-op otherwise. */
+/* re-arm the my-MAC comparator from the current dev_addr, from .ndo_set_mac_address; the router MACs'
+ * tables follow by the netdev notifier of cortina-ni-flowoffload.c */
 void cortina_ni_rx_mac_rearm(struct cortina_ni *ni);
 /* internal-GPHY SRAM firmware patch + uC resume; called at link-up (the uC is
  * only held/writable then, not at probe) */

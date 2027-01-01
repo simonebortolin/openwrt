@@ -161,6 +161,10 @@ struct omci_slot {
 #define OMCI_VID_MASK 0x0fff
 /* ME 47 #3 TP type of a bridge port on a GEM interworking TP (G.988 9.3.4). */
 #define OMCI_BRIDGE_TP_GEM_IW 5
+/* ... and on an 802.1p mapper service profile (ME 130) */
+#define OMCI_BRIDGE_TP_PBIT_MAPPER 3
+/* ... and on a multicast GEM interworking TP (ME 281) */
+#define OMCI_BRIDGE_TP_MCAST_GEM_IW 6
 
 /* ME 131 OLT-G as the OLT last wrote it: vendor (4), equipment ID (20),
  * version (14), time of day (14). */
@@ -886,8 +890,9 @@ struct omci_vlan_service {
 	struct gpon_gem_td td_us, td_ds;
 };
 
-/* Every (VID, data GEM) pair ME 84 -> ME 47 -> ME 266 -> ME 268 resolves to, at most @max, in store
- * order. Caller holds the store's serialization. -> the count written. */
+/* Every (VID, data GEM) pair ME 84 -> ME 47 -> ME 266 -> ME 268 resolves to, then VID 0 for each
+ * data GEM bridge port without ME 84 (untagged), at most @max, in store order. Caller holds the
+ * store's serialization. -> the count written. */
 unsigned int omci_vlan_services(const struct omci_onu *o, u16 omcc_gem, u16 mcast_gem,
 				struct omci_vlan_service *svc, unsigned int max);
 

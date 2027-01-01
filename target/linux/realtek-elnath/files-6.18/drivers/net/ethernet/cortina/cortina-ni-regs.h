@@ -48,6 +48,11 @@
 
 #include <linux/bits.h>
 
+/* CA_SOC_NONE = a register this SoC lacks (callers test ca_soc_has()); the RTL8277C
+ * overrides of this RTL9607F map live in cortina-ni-regs-rtl8277c.h, included at the end. */
+#define CA_SOC_NONE			0xffffffffu
+#define ca_soc_has(reg)			((reg) != CA_SOC_NONE)
+
 /*
  * DT "reg" windows of the ethernet@f4300000 node, by POSITIONAL index.
  * The stock probe (ca_ne_reg_init) maps them with of_address_to_resource()
@@ -73,7 +78,7 @@ enum cortina_ni_win {
 	CA_NI_WIN_GPHY		= 11,	/* 0x4_f4600000 1M   quad-GPHY+SerDes */
 	/* 12 = null placeholder */
 	CA_NI_WIN_SGMII_PCS	= 13,	/* 0x4_f4330000 64K  SGMII PCS LP     */
-	/* 14 = null placeholder */
+	CA_NI_WIN_QX		= 14,	/* 0x4_f550d000 4K   XFI SerDes (QX)  */
 	CA_NI_WIN_GPHY_WRAP	= 15,	/* 0x4_f4700000 256  GPHY wrapper     */
 	CA_NI_WIN_LDMA_AUX	= 16,	/* 0x0_90301000 8K   LDMA aux         */
 	/* 17 = null placeholder */
@@ -137,6 +142,8 @@ enum cortina_ni_win {
  * dphy_rst is the known-mapped reference (reads ~0x10000000). */
 #define CA_NI_GLB_OPT_MODULE_STATUS	0x98
 #define CA_NI_GLB_PON_CNTL	0x9c
+/* the RTL9607F stock early release word; it would also free the RTL8277C's RCPU/PE/PCIe blocks */
+#define CA_NI_GLB_EARLY_RELEASE_VAL	0x10000000u
 #define CA_NI_GLB_BLOCK_RESET_EXT		0xa4
 /* ★ GLOBAL_FABRIC_RESET bit5 = the NI-MCE (multicast-expansion) sub-block reset.
  * "rsrvd1" in the rtl8277c header, but the ours-vs-stock devmem differential
@@ -530,9 +537,10 @@ enum cortina_ni_win {
  *     5=2048B" table above was off by one on this chip: our old idx5 = 4096B stride.
  * => 0x0000ff04 = cpu_eq=0, refill_en=0, refill_ths=0xff (don't-care), size idx4=2048B.
  *    The old 0x0000ff0d was BOTH cpu_eq=1 host-fed AND a 4096-vs-2048 stride bug. */
-#define  CA_NI_QM_EQ13_CFG2		0x0000ff04u	/* EQ5 pool0 - cpu_eq=0 self-populating, 2048B (idx4) */
+#define  CA_NI_QM_CFG2_2K_IDX		4	/* buffer_size index of 2048B */
+#define  CA_NI_QM_EQ13_CFG2		(0x0000ff00u | CA_NI_QM_CFG2_2K_IDX)	/* EQ5 pool0 - cpu_eq=0 self-populating, 2048B (idx4) */
 #define  CA_NI_QM_EQ8_CFG2		0x0000ff00u
-#define  CA_NI_QM_EQ14_CFG2		0x0000ff04u	/* EQ6 pool1 - cpu_eq=0 self-populating, 2048B (idx4) */
+#define  CA_NI_QM_EQ14_CFG2		(0x0000ff00u | CA_NI_QM_CFG2_2K_IDX)	/* EQ6 pool1 - cpu_eq=0 self-populating, 2048B (idx4) */
 /* EQ_CFG_LOAD commit latch: bit31 = load trigger, low 16 bits = the per-EQ
  * "latch this EQ's CFG" set (EQ_CFG_LOAD_ALL 0xffff = every EQ; U-Boot's live
  * value 0x370 = its own set {EQ4,5,6,8,9} by bit position, NOT a count - 0x370
@@ -556,6 +564,10 @@ enum cortina_ni_win {
  * outside it and is never admitted.  Offset 4MB in to clear the low part; our pool is
  * 2MB so [0x09400000, 0x09600000) stays well within the 22MB reserve. */
 #define CA_NI_RX_CPU_POOL_PHYS		0x09400000u
+
+/* How the RX CPU pool is mapped: WB (cached) on the RTL9607F, invalidated per
+ * frame by dcache_inval_poc(); the RTL8277C overrides it to WC. */
+#define CA_NI_RX_CPU_POOL_MEMREMAP	MEMREMAP_WB
 
 /* ★ FBM EXSTACK (pointer-spill) region: the FBM DMAs buffer-pointer spills HERE
  * (aal_fbm_init __ca_malloc(depth*4), phys -> POOL+0x04 as (pbase>>12)<<4).  It is
@@ -759,9 +771,10 @@ enum cortina_ni_win {
  * ⚠ STILL NOT A WITNESS YET: the counter IDs below (UC/MC/BC = 0/1/2) are
  * derived, never measured - fixing the word order is necessary and NOT
  * sufficient before mac_rx_pN is quoted in any verdict. */
-#define CA_NI_HV_RXMIB_DATA0		0xa170		/* counter value [31:0]   */
+#define  CA_NI_MIB_DATA0		8		/* counter value [31:0], from the ACCESS word */
+#define CA_NI_MIB_PORT_COUNT		CA_NI_LAN_PORT_COUNT	/* ports of the ethtool -S MIB rows */
 #define  CA_NI_MIB_OP_READ_ONLY		0		/* read, do not clear    */
-/* RX counter ids (subset the spy reads) */
+/* counter ids, the same in the RX and the TX MIB (subset the spy reads) */
 #define  CA_NI_MIB_RX_UC_PKT		0
 #define  CA_NI_MIB_RX_MC_PKT		1
 #define  CA_NI_MIB_RX_BC_PKT		2
@@ -819,9 +832,9 @@ enum cortina_ni_win {
  * ca_ni_cpu_tag_init enables this ONLY on RTK_NI_PORT_4 (the external RTL-switch
  * uplink), never the internal GPHY ports - so wiring it on port 0 is a clean-
  * room design extension, not stock behaviour. */
-/* full stock-measured value (all ports read 0xCB000200 live on stock): low word
- * int_cfg=0/phy_mode=0/lpbk=0 + bit9, and the UPPER byte 0xCB000000 = the per-port
- * MAC<->GPHY datapath enable U-Boot leaves clear.  Write the whole word to match. */
+/* full stock-measured value (ports 0-4 and 6 read 0xCB000200 live on stock, port 5 0x00000200): low word
+ * int_cfg=0/phy_mode=0/lpbk=0 + bit9, and [31:24] = mac_addr6, the last byte of the
+ * unit's MAC (CA_NI_L3FE_PT_MAC_BYTE5), not a datapath enable. */
 #define CA_NI_PORT_GLB_CFG(p)		(0xa5c4 + (p) * CA_NI_PORT_STRIDE)
 #define  CA_NI_PORT_GLB_SPEED_10M	BIT(0)	/* 1 = 10M, 0 = 100M/1G */
 #define  CA_NI_PORT_GLB_HALF_DUPLEX	BIT(1)
@@ -829,6 +842,7 @@ enum cortina_ni_win {
 #define  CA_NI_PORT_GLB_PWR_DWN_TX	BIT(12)
 #define CA_NI_PORT_RXMAC_CFG(p)		(0xa5c8 + (p) * CA_NI_PORT_STRIDE)
 #define  CA_NI_PORT_RXMAC_RX_EN		BIT(0)
+#define  CA_NI_PORT_RXMAC_FLOW_DIS	BIT(8)	/* 1 = a received pause frame is ignored */
 /* stock aal_ni_eth_port_mac_set programs the RX MAC to {rx_en, bit12, bit13}
  * with bit8 CLEAR (live golden = 0x00003001).  U-Boot leaves 0x1100 (bit8 +
  * bit12) so ours came up 0x1101 - wrong.  bit12/bit13 are the RX MAC
@@ -839,6 +853,7 @@ enum cortina_ni_win {
 #define CA_NI_PORT_TXMAC_CFG(p)		(0xa5d4 + (p) * CA_NI_PORT_STRIDE)
 #define  CA_NI_PORT_TXMAC_TX_EN		BIT(0)
 #define  CA_NI_PORT_TXMAC_CRC_CALC_EN	BIT(8)	/* HW appends FCS */
+#define  CA_NI_PORT_TXMAC_FLOW_DIS	BIT(12)	/* 1 = the MAC never sends pause */
 #define  CA_NI_PORT_TXMAC_TX_DRAIN	BIT(13)
 
 /* ★★ build36: stock enables ALL 7 port blocks (0xa5c0 + p*0x90); ports 0-4 = physical
@@ -850,6 +865,7 @@ enum cortina_ni_win {
  * 0x04055901 (tx_en b0), RX_CNTRL=0x08000600 (byp_en b28=0).  (Port 0 keeps its own
  * GPHY-link path variant RXMAC=0x3001/TXMAC=0x04054901.) */
 #define CA_NI_PORT_COUNT		7		/* 0-4 GMAC, 5-6 internal */
+#define CA_NI_PORT_MAC_COUNT		CA_NI_PORT_COUNT	/* ports with an RX/TX MAC block */
 #define CA_NI_PORT_RXMAC_EN_VAL		0x00003101u	/* stock p1-6 RXMAC (rx_en) */
 #define CA_NI_PORT_TXMAC_EN_VAL		0x04055901u	/* stock p1-6 TXMAC (tx_en) */
 #define CA_NI_PORT_RX_CNTRL_STOCK_VAL	0x08000600u	/* stock all-port RX_CNTRL (byp_en=0) */
@@ -966,7 +982,6 @@ enum cortina_ni_win {
 #define CA_NI_L3TE_CB_VOQ_SEL_DATA	0x960c
 #define CA_NI_L3TE_CB_THRSH_OFF		0x3fff
 #define  CA_NI_L2TM_CB_ABR_CTRL_STOCK	0x88000200u	/* bit31 = ABR deep-q arbiter enable (FINAL) */
-#define  CA_NI_L2TM_DEEPQ_PROFILE_PERMISSIVE 0x7fff7fffu /* permissive VOQ profile threshold */
 /* ★★ build38: the DQSCH OUTPUT static config (0x2f00/04/08) - the deep-queue-dequeue
  * -> TM-port binding region our driver NEVER wrote (0x2f0c+ are LIVE counters, do NOT
  * write).  Branch-3 (HW-proven): a deep_q frame is dequeued (bm_tx 0x2140 +9) but drains
@@ -1016,9 +1031,6 @@ enum cortina_ni_win {
 #define CA_NI_L2TM_CB_PORT_COUNT	16
 #define  CA_NI_L2TM_CB_FREECNT_VAL	0x8e308000u	/* tier-1 stock, all ports */
 #define CA_NI_L2TM_DEEPQ_VOQ_ENTRIES	8	/* 8 VOQs per deep-queue port */
-#define  CA_NI_L2TM_CB_VOQ_THRSH_D1	0x0fffffffu	/* stock CB VOQ thr (last entry) */
-#define  CA_NI_L2TM_CB_VOQ_THRSH_D0	0xffffffffu
-#define  CA_NI_L2TM_DQSCH_VOQ_THRSH_VAL	0x00700070u	/* stock DQSCH VOQ thr (lo=hi=0x70) */
 /* stock QM buffer-manager values (aal_l2_qm_init) */
 #define CA_NI_QM_EQ1_BUFNUM_VAL		4	/* 4K x 64-byte buffers */
 #define CA_NI_QM_PORT_PRVT_BUFF_NUM	29	/* x64B, one max-size frame */
@@ -1059,15 +1071,12 @@ enum cortina_ni_win {
 #define  CA_DMA_LSO_MISC_C0_VAL		0x1
 #define CA_DMA_LSO_MISC_C4		0x0c4
 #define  CA_DMA_LSO_MISC_C4_VAL		0xc0007777
-/* 07f VP -> LSPID map table (indirect); entry n: lspid 0x10+n, valid */
+/* 07f VP -> LSPID map table (indirect); rows: cortina_ni_tx_lspid_row() */
 #define CA_DMA_LSO_LSPID_MAP_ACCESS	0x0d8
 #define  CA_DMA_LSO_LSPID_MAP_IDX	GENMASK(3, 0)
 #define CA_DMA_LSO_LSPID_MAP_DATA0	0x0dc
-#define  CA_DMA_LSO_LSPID_MAP_VALID	BIT(18)
-#define  CA_DMA_LSO_LSPID_MAP_LSPID	GENMASK(17, 12)
 #define CA_DMA_LSO_LSPID_MAP_DATA1	0x0e0
-#define CA_DMA_LSO_LSPID_MAP_ENTRIES	16
-#define CA_DMA_LSO_LSPID_CPU0		0x10	/* AAL_LPORT_CPU_0 */
+#define CA_DMA_LSO_LSPID_MAP_ENTRIES	16	/* the RTL8277C DMA LSO has no LSPID map */
 
 /* ------------------------------------------------------------------ *
  * DMA-AFT ("DMA After") - the HARDWARE VLAN/PPPoE egress header edit.
@@ -1303,6 +1312,7 @@ enum cortina_ni_win {
 #define CA_NI_TX_ETH_RING		1
 #define CA_NI_TX_MAX_FRAME		2047	/* 11-bit len field */
 #define CA_NI_TX_RESERVE_DESC		2	/* stock keeps 2 in hand */
+#define CA_NI_TX_LSO_STUCK_MIN		0x30	/* outstanding descriptors before a DMA-LSO hang check */
 
 /*
  * --- header-mode TX descriptor (US PON control frames / OMCI) ---
@@ -1461,6 +1471,16 @@ enum cortina_ni_win {
  * register, not its identity: a define called CA_NI_QM_CFG_ERR would be the
  * misleading kind of name this project treats as a defect. */
 #define CA_NI_QM_INT_SRC		0x611c
+#define  CA_NI_QM_INT_NO_BUF		BIT(8)	/* the no-free-buffer source, in SRC and SRCE */
+/* NE global interrupt sub-controller (window CA_NI_WIN_NE_INTR, a per-ictl): STATUS is write-1-to-clear */
+#define CA_NE_ICTL_STATUS		0x0
+#define CA_NE_ICTL_ENABLE		0x4
+/* L3TE PM counters, indirect (ACCESS = GO | idx, the first two data words); PUC VOQ map in the PON window */
+#define CA_NI_L3TE_PM_ACCESS		CA_SOC_NONE
+#define CA_NI_L3TE_PM_DATA0		CA_SOC_NONE
+#define CA_NI_L3TE_PM_DATA1		CA_SOC_NONE
+#define  CA_NI_L3TE_PM_EGRESS_VOQ	0x400	/* idx of egress VOQ 0 (port * 8 + cos) */
+#define CA_PON_PUC_VOQ_MAP_ACCESS	CA_SOC_NONE	/* data words at +0x04..+0x14 */
 
 /* --- QM block: empty-buffer pool --- */
 /* push one 128-byte-aligned buffer phys addr into EQ pool <eqid> */
@@ -1475,6 +1495,8 @@ enum cortina_ni_win {
  * at ~4 and the ready bit stays low - so the poll must be bounded. */
 #define CA_NI_QM_CPU_PUSH_READY(p)	(0x63c8 + (p) * 8)	/* build87: OLD offset RESTORED - live-stock: 0x63c8=0x80000000 (valid ready-bit); 0x7324 reads blank/abort */
 #define  CA_NI_QM_PUSH_READY		BIT(31)
+/* 1 = every CPU_PUSH_PADDR write waits for its CPU_PUSH_READY bit (this chip, above) */
+#define CA_NI_QM_PUSH_READY_GATED	1
 /* generous per-push ready timeout (us); bounds the seed loop, can't hang */
 #define CA_NI_RX_PUSH_TIMEOUT_US	1000
 /* Per-pool empty-buffer status = the REAL inactive_bid_cntr at 0x6388+eqid*4
@@ -1505,6 +1527,10 @@ enum cortina_ni_win {
 /* master L3QM RX enable; stock clears it around pool init, sets it last */
 #define CA_NI_QM_RMU0_CTRL		0x6104
 #define  CA_NI_QM_RMU0_RX_EN		BIT(31)
+/* the VOQ drop gate held around a flush: idx = port * 8 + cos */
+#define  CA_NI_QM_VOQ_DROP_IDX		GENMASK(8, 0)
+#define  CA_NI_QM_VOQ_DROP_EN		BIT(10)
+#define  CA_NI_QM_VOQ_DROP_CLR		(GENMASK(8, 0) | BIT(10) | BIT(11))
 /* L3QM egress-scheduler control.  This is the drain side of the RX path: the
  * RMU0 above receives frames into pool buffers and enqueues a per-dest VOQ; the
  * egress scheduler here is what actually drains that VOQ and WRITES the 8-byte
@@ -1611,6 +1637,7 @@ enum cortina_ni_win {
 #define  CA_NI_QM_RMU0_RX_DEST_LDPID	GENMASK(7, 0)
 #define  CA_NI_QM_RMU0_RX_DEEP_Q	BIT(30)
 #define CA_NI_QM_TX_CNTR		0x690c	/* ELNATH TX_PKT_CNTR (dequeue) */
+#define CA_NI_QM_PCNT_CLEARS		0	/* 1: QM_RX_CNTR and QM_TX_CNTR clear on read */
 /* RMU front-end drop counter (stock aal_l3qm_dump_rmu_fe_drop_counter @0x65a4):
  * increments when a frame reaches RMU0 but its size-selected target pool has no
  * free buffer to admit into.  THE witness that partitions "frame never reached
@@ -1769,7 +1796,8 @@ enum cortina_ni_win {
  * EQ8's pool never activated = the CPU-RX-delivery root cause.) */
 #define CA_NI_QM_CFG0_EQ(e)		(0x6248 + (e) * 0x14)	/* ELNATH (rtl 0x61e8) */
 #define  CA_NI_QM_CFG0_EQ_EN		BIT(0)
-#define  CA_NI_QM_CFG0_PHY_ADDR_START	GENMASK(31, 7)	/* 0 for SW-push pools */
+#define  CA_NI_QM_CFG0_PHY_ADDR_START	GENMASK(31, 7)
+#define CA_NI_RX_PUSHED_POOL_BASE(pa)	(pa)	/* a pushed pool's PHY_ADDR_START */
 #define CA_NI_QM_CFG1_EQ(e)		(0x624c + (e) * 0x14)	/* ELNATH (rtl 0x61ec) */
 #define  CA_NI_QM_CFG1_BID_START	GENMASK(13, 0)
 #define  CA_NI_QM_CFG1_TOTAL_BUF_NUM	GENMASK(29, 16)
@@ -1833,7 +1861,17 @@ enum cortina_ni_win {
  * cpu_eq=0 => the HW AUTO-POPULATES 256 buffers over the region (no CPU push).
  * cfg0 is computed from the DMA handle at init; cfg2 = stock verbatim. */
 #define  CA_NI_QM_EQ12_CFG2		0x0000ff02u	/* stock: cpu_eq=0, buffer_size=2, refill_ths=0xff */
-#define CA_NI_RX_DQ_DRAM_SIZE		(256u * 2048u)	/* 256 buf * 2048B (over-reserve) = 512KB */
+/* EQ14, the overflow pool behind EQ12 (stock: 10193 buffers at bid 0x72f): without it a LAN burst past EQ12's
+ * 256 buffers is dropped. Ours takes the bids free up to EQ5's 0x1200, in the DMA region already reserved. */
+#define CA_NI_RX_EQ14_ID		14
+#define CA_NI_RX_EQ14_BID_START		0x5b0
+#define CA_NI_RX_EQ14_TOTAL_BUF		3152
+#define CA_NI_RX_EQ14_PHYS \
+	(CA_NI_RX_CPU_POOL_PHYS + CA_NI_RX_CPU_DRAM_SIZE + CA_NI_RX_EQ12_TOTAL_BUF * 2048u)
+#define CA_NI_RX_DQ_DRAM_SIZE		((256u + 3152u) * 2048u)	/* EQ12, then EQ14 */
+static_assert((CA_NI_RX_EQ12_TOTAL_BUF + CA_NI_RX_EQ14_TOTAL_BUF) * 2048u == CA_NI_RX_DQ_DRAM_SIZE &&
+	      CA_NI_RX_EQ12_BID_START + CA_NI_RX_EQ12_TOTAL_BUF <= CA_NI_RX_EQ14_BID_START &&
+	      CA_NI_RX_EQ14_BID_START + CA_NI_RX_EQ14_TOTAL_BUF <= CA_NI_RX_EQ_BID_START, "deep-queue pools overlap");
 /* deep-queue EQ profile 12 = {eqp0=EQ12, eqp1=EQ14} = 0xEC (stock 0x6158) */
 #define CA_NI_RX_EQ12_PROFILE		12
 #define CA_NI_RX_EQ12_PROFILE_VAL \
@@ -1844,6 +1882,8 @@ enum cortina_ni_win {
  * (A prior session mis-moved this to 0x63c4 calling 0x6424 a register map error -
  * backwards; the audit vs arch-elnath confirms 0x6424.) */
 #define CA_NI_QM_VOQ_EN(p)		(0x6424 + (p) * 4)	/* ELNATH (rtl 0x63c4) */
+#define  CA_NI_QM_VOQ_FLUSH_COS		GENMASK(10, 8)
+#define  CA_NI_QM_VOQ_FLUSH		BIT(15)	/* set, wait for the VOQ_STATUS bit to clear, clear */
 #define  CA_NI_QM_VOQ_EN_ALL		GENMASK(7, 0)
 #define CA_NI_QM_VOQ_EN_COUNT		32
 
@@ -1854,10 +1894,10 @@ enum cortina_ni_win {
 #define CA_NI_QM_EPP64_RDPTR(p, q)	(0x7100 + 4 * (8 * (p) + (q)))
 /* 8 CPU ports x 8 voqs: stock programs ports 0..3 (live read, 2026-10-22). */
 #define CA_NI_QM_EPP64_PADDR_START(p, q) (0x7200 + 4 * (8 * (p) + (q)))
-/* CPU port 1 (stock's eth1): the writeback engine fills its rings, so they are
- * programmed too, at ring_base + 0x2000 like stock (build80: zero descriptors without). */
-#define CA_NI_RX_WB_CPU_PORT		1
-#define CA_NI_RX_RING_HI_OFFSET		0x2000u
+/* CPU port p's 8 rings sit at ring_base + p * 0x2000, as stock. Port 1 (stock's eth1) is programmed
+ * too: the writeback engine fills its rings (build80: zero descriptors without). */
+#define CA_NI_RX_RING_PORTS		2
+#define CA_NI_RX_RING_PORT_BYTES	0x2000u
 #define  CA_NI_QM_EPP64_PTR		GENMASK(23, 0)
 
 /* ring geometry: 128 descriptors x 8 bytes, byte pointers wrap at 0x400 */
@@ -1872,8 +1912,8 @@ enum cortina_ni_win {
  * reserved DDR region; ring[voq*128 + slot].  NAPI drains all 8. */
 #define CA_NI_RX_VOQ_COUNT		8
 #define CA_NI_RX_VOQ_CONTROL		(CA_NI_RX_VOQ_COUNT - 1)	/* CLS control trap rows, drained first */
-/* 0x4000 = CPU port 0's rings + CPU port 1's rings, both memremapped and poisoned. */
-#define CA_NI_RX_RING_TOTAL_BYTES	(2 * CA_NI_RX_VOQ_COUNT * CA_NI_RX_RING_BYTES) /* 0x4000 */
+/* every programmed ring is memremapped and poisoned */
+#define CA_NI_RX_RING_TOTAL_BYTES	(CA_NI_RX_RING_PORTS * CA_NI_RX_RING_PORT_BYTES)
 #define CA_NI_RX_RING_SLOTS_PER_VOQ	CA_NI_RX_EPP_PER_VOQ	/* __le64 slots per voq */
 /* RMU0 drop counters (Elnath, from the 0x6900 anchor) - bisect: climb => frame
  * reaches RMU0 but no buffer for its voq; 0 => frame never arrives. */
@@ -2133,7 +2173,7 @@ enum cortina_ni_win {
  * keep the ARB block byte-identical to stock.  (Elnath: NOT the rtl8277c REDIR table -
  * that moved to 0x1624.) */
 #define CA_NI_L2FE_ARB_ALLOW_MASK(n)	(0x1614 + (n) * 4)
-#define CA_NI_L2FE_ARB_ALLOW_MASK_COUNT	4
+#define CA_NI_L2FE_ARB_ALLOW_MASK_COUNT	4	/* RTL8277C 0x1614 = REDIR_LDPID access */
 #define  CA_NI_L2FE_ARB_ALLOW_MASK_VAL	0xffffffffu
 /* redir-LDPID config table (indirect; aal FIND_INDIRCT_ADDRESS = GO|(rbw<<30)|
  * idx, poll GO clear).  DATA: rdir_cos_vld[0], rdir_cos[3:1], rdir_ldpid[9:4],
@@ -2172,9 +2212,9 @@ enum cortina_ni_win {
  *   - MMSHP[lspid] = 0x0 = "no egress port allowed" (isolation filter,
  *     active via PLE_CTL igr_fltr_chk_ldpid which is set at reset);
  *   - ELPB.egr_port_stp_status (bit1) = 0 = egress STP blocked.
- * Stock programs ALL of them at init (live leftovers on stock byte-match
- * the composed words below: ILPB DATA0=0xc1000xxx DATA1=xxx001cb/eb
- * DATA2 stp=3, ELPB DATA0=0xb, and PDPID_MAP[..] matches the same init's
+ * Stock programs ALL of them at init (its live rows are the words of
+ * cortina_ni_rx_lport_profile(): ILPB DATA0=0xc1000xxx DATA1=xxxxxxeb,
+ * ELPB DATA0=0x3 or 0xb; and PDPID_MAP[..] matches the same init's
  * ARB map).  Ours never touched them => tables at reset state => 100%
  * constant blackhole.  Fix = replicate the stock port-profile init.
  */
@@ -2202,33 +2242,8 @@ enum cortina_ni_win {
 #define CA_NI_LPORT_MC			0x1b
 #define CA_NI_LPORT_GEM_FIRST		0x20	/* 0x20-0x3f = PON LLID/GEM + CPU-MQ */
 
-/*
- * Composed ILPB profile words (the stock init state; every field named):
- * DATA4: wan_ind(b10) only for the PON-side logical ports.
- * DATA3: vlan_cmd_sel_bm[1:0]=3, sa_miss_fwd(b20)=1 (DLF forwards, no drop).
- * DATA2: stp_mode[1:0]=3 (FWD+LEARN - 0 would be DROP-ALL), tag drops all 0,
- *        c/s_tpid_match=cmp-entry-3 (0x8100), other_tpid_match=entry 3,
- *        top/inner C-TPID compare enabled (LAN ports) or S-TPID (GEM ports),
- *        inner_vid_sel_bm[28:27]=3.  MC port compares all 4 TPID entries.
- * DATA1: 802.1p_mark_bm hi[2:0]=3, change_1p_if_pop(b3)=1,
- *        flowid_sel_bm[8:6]=7, station_move_en(b31) on ETH-NI0-6 + CPU ports.
- * DATA0: 802.1p_mark_bm lo(b31)=1, inner_1p_mode[30:29]=2,
- *        dscp_mode[24:23]=2 (from RX DSCP map), ing_fltr_ena(b3)=0.
- */
-#define CA_NI_L2FE_ILPB_D4_WAN		0x00000400u
-#define CA_NI_L2FE_ILPB_D3_INIT		0x00100003u
-#define CA_NI_L2FE_ILPB_D2_PORT		0x18022163u	/* LAN/CPU/L3/other <0x20 */
-#define CA_NI_L2FE_ILPB_D2_MC		0x1803fd7fu	/* MC port 0x1b */
-#define CA_NI_L2FE_ILPB_D2_GEM		0x180222a3u	/* GEM/LLID >=0x20 (S-TPID) */
-#define CA_NI_L2FE_ILPB_D1_INIT		0x000001cbu
-#define CA_NI_L2FE_ILPB_D1_STAMOVE	BIT(31)
-#define CA_NI_L2FE_ILPB_D0_INIT		0xc1000000u
-#define  CA_NI_L2FE_ILPB_STP_MODE	GENMASK(1, 0)	/* in DATA2; 0=DROP 3=fwd+learn */
-
-/* ELPB DATA0: bit0 egr_vlan_aware, bit1 egr_port_stp FORWARD (0 = blocked!),
- * bit2 egr_ve_srch (off), bit3 egr_dest_wan (PON-side + L3_LAN dests). */
-#define CA_NI_L2FE_ELPB_D0_LAN		0x00000003u
-#define CA_NI_L2FE_ELPB_D0_WAN		0x0000000bu
+/* The ILPB/ELPB profile words: cortina_ni_rx_lport_profile() (flowcore) */
+#define  CA_NI_L2FE_ILPB_STP_MODE	GENMASK(1, 0)	/* in DATA2; 0=DROP 2=fwd 3=fwd+learn */
 
 /* L2FE direct config regs the stock init also sets (tier-1 live stock values;
  * our board is at the differing hardware defaults noted in comments) */
@@ -2238,6 +2253,10 @@ enum cortina_ni_win {
 #define  CA_NI_L2FE_TPID_S_STOCK	0x000088a8u
 #define CA_NI_L2FE_PP_TPID_CMP_O	0x1110	/* dft 0x8100 */
 #define  CA_NI_L2FE_TPID_O_STOCK	0x00009100u
+/* the TPIDs the L2FE's packet editor writes; C keeps its reset value 0x8100 */
+#define CA_NI_L2FE_PE_VLAN_TPID_A	0x1704
+#define CA_NI_L2FE_PE_VLAN_TPID_B	0x1708
+#define CA_NI_L2FE_PE_VLAN_TPID_D	0x1710
 #define CA_NI_L2FE_PP_PARSER_CTRL	0x11d0	/* dft 0xa03b0400 */
 #define  CA_NI_L2FE_PARSER_CTRL_STOCK	0xa03b2400u	/* + arp_op_filter_dis(b13) */
 #define CA_NI_L2FE_PLC_L2_LEARNING	0x1410	/* dft 0x46 */
@@ -2260,6 +2279,7 @@ enum cortina_ni_win {
 #define  CA_NI_L2FE_FDB_OP_INIT		0x00		/* one-time hash-table init */
 #define  CA_NI_L2FE_FDB_OP_READ		0x04		/* look up (status=HIT on found) */
 #define  CA_NI_L2FE_FDB_OP_APPEND	0x45		/* add a static entry */
+#define  CA_NI_L2FE_FDB_OP_DELETE	0x85		/* drop the key's entry (stock aal_fdb_entry_del) */
 #define CA_NI_L2FE_FDB_DATA3		0x1ca4
 #define CA_NI_L2FE_FDB_DATA2		0x1ca8
 #define CA_NI_L2FE_FDB_DATA1		0x1cac
@@ -2270,6 +2290,7 @@ enum cortina_ni_win {
 #define  CA_NI_L2FE_FDB_DA_PERMIT	BIT(20)		/* mandatory or DA-hit won't fwd */
 #define  CA_NI_L2FE_FDB_SA_PERMIT	BIT(21)
 #define CA_NI_L2FE_FDB_CMD_RETURN	0x1c2c		/* status[3:0]; 0x5 = HIT (appended) */
+#define  CA_NI_L2FE_FDB_STATUS_ADDED	0x4
 #define  CA_NI_L2FE_FDB_STATUS_HIT	0x5
 /* ★ MYMAC own-MAC->CPU trap via the L3FE (tier-1: L2FE 0x1150 is a mask, and the
  * rtl8277c STG0-SPB 0x3440 is an UNMAPPED HOLE on Elnath - STG0 ends at LPB_IDX
@@ -2284,6 +2305,7 @@ enum cortina_ni_win {
 #define  CA_NI_L3FE_NI_MAC_BYTE4	GENMASK(7, 0)
 #define CA_NI_L3FE_PT_PORT_STATIC_CFG	0xa5c0		/* [31:24] = MAC byte5 (port 0) */
 #define  CA_NI_L3FE_PT_MAC_BYTE5	GENMASK(31, 24)
+#define CA_NI_MY_MAC_PORTS		0x5f		/* bitmap: the port MACs stock gives that byte, 0-4 and 6 */
 /* enable (0x3400 bit21 chk_mymac_for_lan deliberately NOT set - stock has it 0) */
 #define CA_NI_L3FE_SPCL_PKT_DET_CFG	0x3218
 #define  CA_NI_L3FE_MY_MAC_EN		BIT(2)
@@ -2354,6 +2376,7 @@ enum cortina_ni_win {
 #define  CA_NI_L2FE_PDPID_IDX_DBUF	BIT(6)
 #define  CA_NI_L2FE_PDPID_IDX_MYMAC	BIT(7)
 #define CA_NI_RX_CPU_PDPID		0x09	/* AAL_PPORT_CPU physical dest (no ES port) */
+#define CA_NI_RX_CPU_LDPID_HI		0x17	/* stock maps ldpid 0x10..0x17 (all 4 idx) -> CPU_PDPID */
 /* ★ L2FE ARB deep-buffer (dbuf) table = the L3FE-free source of BM-header deep_q.
  * ARB_CTRL.dbuf_sel picks flow-table(1) vs PORT_DBUF-table(0); we use PORT_DBUF,
  * whose entry matches the resolved dest-ldpid and outputs dbuf_flg. */
@@ -2363,6 +2386,7 @@ enum cortina_ni_win {
 #define  CA_NI_L2FE_ARB_USE_HDR_A_DBUF	BIT(8)		/* 1=take dbuf from Header-A (FIB/L3FE) */
 #define CA_NI_L2FE_ARB_PORT_DBUF_ACCESS	0x1664
 #define CA_NI_L2FE_ARB_PORT_DBUF_DATA	0x1668
+#define CA_NI_L2FE_ARB_PORT_DBUF_COUNT	1	/* entries [14:0] zeroed at init */
 /* ★★ 2026-07-15: the ARB FLOW_DBUF table - STOCK KEEPS IT ALL-ZERO.  With
  * ARB_CTRL.dbuf_sel=1 (stock) the HW uses THIS table (per-flow deep-buffer flags) as the
  * deep_q source.  build100's "mark every flow 0x0F" was THE CPU-RX regression: it forced
@@ -2418,7 +2442,7 @@ enum cortina_ni_win {
  * populated stock content (D2: 0F 04 0F 09 0F 05 0F 0A 0F 0B 0F 0C) was mistaken
  * for a flood table; build70's writes re-wrote stock's own values into it. */
 #define CA_NI_L2FE_MC_FIB_ACCESS	0x1644		/* real Elnath MC_FIB (stock = EMPTY) */
-#define CA_NI_L2FE_MC_FIB_DATA4		0x1648
+#define CA_NI_L2FE_MC_FIB_DATA4		0x1648	/* RTL8277C: 3 data words */
 #define CA_NI_L2FE_MC_FIB_DATA3		0x164c
 #define CA_NI_L2FE_MC_FIB_DATA2		0x1650
 #define CA_NI_L2FE_MC_FIB_DATA1		0x1654
@@ -2624,6 +2648,7 @@ enum cortina_ni_win {
  * CPU-push EQ8 differs from stock's DDR empty-buffer pool). */
 #define CA_NI_L2TM_BM_RX_PCNT		0x213c	/* frames into L2TM BM (enqueue)  */
 #define CA_NI_L2TM_BM_TX_PCNT		0x2140	/* frames out of L2TM BM->QM (egress) */
+#define CA_NI_L2TM_BM_PCNT_CLEARS	0	/* 1: the two words above clear on read */
 #define CA_NI_L2TM_BM_SB_DPCNT		0x2144	/* ★ shared-buffer-full drop (RE a053902d) */
 #define CA_NI_L2TM_BM_HDR_DPCNT		0x2148	/* header drop */
 #define CA_NI_L2TM_BM_TE_DPCNT		0x214c	/* ★ threshold-engine (deep-queue/VOQ/port thr) drop */
@@ -2691,6 +2716,9 @@ static_assert(CA_NI_L3FE_STG0_CTRL_VAL & CA_NI_NI_FLOWCTRL_EN_BIT,
 
 /* driver-side RX geometry */
 #define CA_NI_RX_CPU_PORT		0	/* CPU port 0, voq 0 */
+/* CPU push port of an RX pool's buffers: every pool through port 0 here */
+#define CA_NI_RX_PUSH_PORT(eqid)	CA_NI_RX_CPU_PORT
+#define CA_NI_RX_PUSH_PORTS		1
 #define CA_NI_RX_VOQ			0
 #define CA_NI_RX_PORT			0	/* ingress LAN port */
 /* total CPU-PUSH pool = EQ13 primary + EQ14 overflow + EQ8 RMU-alloc.  EQ12 is
@@ -2724,5 +2752,22 @@ static_assert(CA_NI_L3FE_STG0_CTRL_VAL & CA_NI_NI_FLOWCTRL_EN_BIT,
 #define  CA_NI_NI_RXFIFO_THR_B4_VAL	0xAAAA0000u
 #define CA_NI_NI_RXFIFO_THR_B8		0xa1b8
 #define  CA_NI_NI_RXFIFO_THR_B8_VAL	0x00086FFCu	/* [6:0]=0x7C = l3qm_rxfifo_hi */
+
+/* the stock-value tables (QM config, deep-queue scheduler) are the Elnath's register map */
+#define CA_NI_STOCK_TABLES_ELNATH	1
+/* the NE words a SoC does not decode (a read aborts): ethtool reports them ~0, COULD NOT ASK;
+ * CA_NI_STATS_ELNATH_MAP: the ethtool -d QM/L2TM sweep and rx_state read this map */
+#define CA_NI_UNDECODED_WORDS
+/* { offset, value } EQM words written after the EQ CFG, before the commit latch: the overflow pool EQ14, CFG0..CFG4 */
+#define CA_NI_QM_EQM_TAIL_WORDS	{ 0x6360, CA_NI_RX_EQ14_PHYS | 1 }, \
+	{ 0x6364, CA_NI_RX_EQ14_TOTAL_BUF << 16 | CA_NI_RX_EQ14_BID_START }, { 0x6368, 0x0000ff04 }, \
+	{ 0x636c, 0x00000010 }, { 0x6370, 0x00000000 }
+#define CA_NI_STATS_ELNATH_MAP		1
+#define CA_NI_QM_BLOCK_WORDS		627	/* the QM block from 0x6100, ..0x6ac8 */
+
+#ifdef CONFIG_CORTINA_NI_RTL8277C
+#include "cortina-ni-regs-rtl8277c.h"
+#include "cortina-ni-regs-rtl8277c-inherited.h"
+#endif
 
 #endif /* _CORTINA_NI_REGS_H */

@@ -7,7 +7,6 @@
 #include <linux/build_bug.h>
 #include <linux/debugfs.h>
 #include <linux/delay.h>
-#include <linux/firmware.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
@@ -23,6 +22,8 @@
 #include <linux/spinlock.h>
 
 #include "cortina-ni.h"
+#include "eth_gphy_fw.h"
+#include "eth_init_table.h"	/* eth_ind_entry_dt() */
 
 /* CA_NI_DRV_NAME now lives in cortina-ni.h: `ethtool -i` reports it too, so
  * the driver name had to stop being a literal private to this file. */
@@ -52,6 +53,8 @@ static const struct cortina_ni_window_desc cortina_ni_windows[] = {
 	{ CA_NI_WIN_FBM_POOL,	"fbm-pool",	false },
 	{ CA_NI_WIN_GPHY,	"gphy",		false },
 	{ CA_NI_WIN_GPHY_WRAP,	"gphy-wrap",	false },
+	{ CA_NI_WIN_QX,		"qx-xfi",	false },	/* port 6 XFI SerDes */
+	{ CA_NI_WIN_SGMII_PCS,	"sgmii-pcs",	false },	/* cortina,sgmii-stock */
 };
 
 static bool cortina_ni_phy_is_internal(int addr)
@@ -195,51 +198,19 @@ MODULE_PARM_DESC(gphy_patch,
 
 #define CA_NI_GPHY_FW_NAME	"cortina-apro-gen2.fw"
 #define CA_NI_GPHY_FW_MAGIC	"APROGEN2"
-#define CA_NI_GPHY_FW_HDR	10	/* 8 magic + 2 count */
 
 void cortina_ni_gphy_patch_and_resume(struct cortina_ni *ni)
 {
 	void __iomem *win = ni->win[CA_NI_WIN_GPHY];
-	const struct firmware *fw = NULL;
-	const u8 *words = NULL;
-	unsigned int nwords = 0;
+	struct eth_gphy_fw fw = { };
 	unsigned int b, i, t;
 
-	if (!win)
-		return;		/* GPHY window not mapped */
+	if (!win || !ni->gphy_uc_patch)
+		return;		/* GPHY window not mapped, or no uC patch on this SoC */
 
-	/* One load for all four banks.  Every malformed shape yields NO words
-	 * rather than the ones that happened to fit: seeding the uC with half an
-	 * image brings the link up WRONG, which is worse than not patching. */
-	if (gphy_patch && request_firmware(&fw, CA_NI_GPHY_FW_NAME, ni->dev)) {
-		dev_err(ni->dev,
-			"gphy: %s not found -- the internal-PHY microcode is NOT "
-			"being applied. This is the same state as gphy_patch=0; "
-			"the driver continues so the LAN still comes up.\n",
-			CA_NI_GPHY_FW_NAME);
-		fw = NULL;
-	}
-	if (fw) {
-		if (fw->size < CA_NI_GPHY_FW_HDR ||
-		    memcmp(fw->data, CA_NI_GPHY_FW_MAGIC, 8)) {
-			dev_err(ni->dev, "gphy: %s has no APROGEN2 header -- "
-				"refusing to seed the uC\n", CA_NI_GPHY_FW_NAME);
-		} else {
-			unsigned int n = ((unsigned int)fw->data[8] << 8) |
-					 fw->data[9];
-
-			if (fw->size != CA_NI_GPHY_FW_HDR + 4u * n) {
-				dev_err(ni->dev,
-					"gphy: %s declares %u word(s) but is %zu "
-					"bytes -- truncated or padded, refusing "
-					"to seed the uC\n",
-					CA_NI_GPHY_FW_NAME, n, fw->size);
-			} else {
-				words = fw->data + CA_NI_GPHY_FW_HDR;
-				nwords = n;
-			}
-		}
-	}
+	/* One load for all four banks; without it (or malformed) the driver goes on so the LAN still comes up. */
+	if (gphy_patch)
+		eth_gphy_fw_get(ni->dev, CA_NI_GPHY_FW_NAME, CA_NI_GPHY_FW_MAGIC, &fw);
 
 	for (b = 0; b < CA_NI_GPHY_COUNT; b++) {
 		void __iomem *bank = win + CA_NI_GPHY_BANK(b);
@@ -271,12 +242,8 @@ void cortina_ni_gphy_patch_and_resume(struct cortina_ni *ni)
 		}
 
 		/* stream the live-dumped firmware, one word at a time, in order */
-		/* explicit byte math, never a cast over the file's bytes */
-		for (i = 0; i < nwords; i++)
-			cortina_ni_gphy_sram_write(bank,
-				(u16)(((u16)words[4 * i] << 8) | words[4 * i + 1]),
-				(u16)(((u16)words[4 * i + 2] << 8) |
-				      words[4 * i + 3]));
+		for (i = 0; i < fw.n; i++)
+			cortina_ni_gphy_sram_write(bank, eth_gphy_fw_word(&fw, i, 0), eth_gphy_fw_word(&fw, i, 1));
 
 		/* resume: clear the hold bit so the uC runs the fresh firmware */
 		writel(readl(bank + CA_NI_GPHY_LOCK) & ~CA_NI_GPHY_LOCK_HOLD,
@@ -286,9 +253,9 @@ void cortina_ni_gphy_patch_and_resume(struct cortina_ni *ni)
 
 		dev_info(ni->dev,
 			 "gphy patch bank %u: gate=0x%04x ready=%s wrote %u words\n",
-			 b, gate, ok ? "ok" : "timeout", nwords);
+			 b, gate, ok ? "ok" : "timeout", fw.n);
 	}
-	release_firmware(fw);
+	eth_gphy_fw_put(&fw);
 }
 
 static int cortina_ni_mdio_read(struct mii_bus *bus, int addr, int regnum)
@@ -995,18 +962,16 @@ static u32 cortina_ni_block_reset_pulse(void __iomem *rst, u32 bit)
  * postcore_initcall below and probe.  The sequence is stock's own
  * ca_ni_global_reset order (ni, l2fe, l2tm, l3fe, tqm; index 4 = sdram skipped).
  */
-static void cortina_ni_ne_quiesce(void __iomem *glb)
+static void cortina_ni_ne_quiesce(const struct syscon_shared *r)
 {
 	static const int order[] = { 0, 1, 2, 3, 5 };	/* ni,l2fe,l2tm,l3fe,tqm */
 	int j;
 
-	writel(CA_NI_GLB_BLOCK_RESET_VAL, glb + CA_NI_GLB_BLOCK_RESET);
+	syscon_shared_write_bits(r, U32_MAX, CA_NI_GLB_BLOCK_RESET_VAL);
 	for (j = 0; j < ARRAY_SIZE(order); j++) {
-		u32 v = readl(glb + CA_NI_GLB_BLOCK_RESET);
-
-		writel(v | BIT(order[j]), glb + CA_NI_GLB_BLOCK_RESET);
+		syscon_shared_write_bits(r, BIT(order[j]), BIT(order[j]));
 		mdelay(1);
-		writel(v & ~BIT(order[j]), glb + CA_NI_GLB_BLOCK_RESET);
+		syscon_shared_write_bits(r, BIT(order[j]), 0);
 	}
 	mdelay(100);					/* final settle (stock) */
 }
@@ -1021,25 +986,25 @@ static void cortina_ni_ne_quiesce(void __iomem *glb)
  */
 static int __init cortina_ni_early_quiesce(void)
 {
+	struct syscon_shared r;
 	struct device_node *np;
-	void __iomem *glb;
+	int ret;
 	u32 was;
 
 	np = of_find_compatible_node(NULL, NULL, CA_NI_DT_COMPATIBLE);
 	if (!np)
 		return 0;			/* not this board */
-	glb = of_iomap(np, CA_NI_WIN_GLB);
 	of_node_put(np);
-	if (!glb) {
-		pr_warn("%s: early quiesce: GLB window unmapped - the boot loader DMA did not stop: the NE keeps its targets until probe\n",
-			CA_NI_DRV_NAME);
+	ret = syscon_shared_get(&r, "cortina,glb", CA_NI_GLB_BLOCK_RESET);
+	if (ret) {
+		pr_warn("%s: early quiesce: no GLB syscon (%d) - the boot loader DMA did not stop: the NE keeps its targets until probe\n",
+			CA_NI_DRV_NAME, ret);
 		return 0;
 	}
-	was = readl(glb + CA_NI_GLB_BLOCK_RESET);
-	cortina_ni_ne_quiesce(glb);
-	pr_info("%s: NE quiesced before rootfs (block_reset 0x%08x -> 0x%08x): boot loader DMA stopped\n",
-		CA_NI_DRV_NAME, was, readl(glb + CA_NI_GLB_BLOCK_RESET));
-	iounmap(glb);
+	was = syscon_shared_read(&r);
+	cortina_ni_ne_quiesce(&r);
+	pr_info("%s: NE quiesced before rootfs (block_reset 0x%08x -> 0x%08x, other owners' bits 0x%08x kept): boot loader DMA stopped\n",
+		CA_NI_DRV_NAME, was, syscon_shared_read(&r), r.others);
 	return 0;
 }
 postcore_initcall(cortina_ni_early_quiesce);
@@ -1074,12 +1039,13 @@ static void cortina_ni_teardown(void *data)
 {
 	struct cortina_ni *ni = data;
 
+	eth_ports_withdraw(&ni->ports);		/* the sockets ride eth0's rings */
 	cortina_ni_rx_unpublish();		/* no new reader of this ni     */
 	cortina_ni_tx_withdraw(ni);		/* PON entry, then the netdev   */
 	cortina_ni_flowoffload_quiesce();	/* the self-requeuing sweep     */
 }
 
-static int cortina_ni_probe(struct platform_device *pdev)
+static int cortina_ni_probe_engine(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct cortina_ni *ni;
@@ -1102,20 +1068,22 @@ static int cortina_ni_probe(struct platform_device *pdev)
 	ret = cortina_ni_map_windows(ni);
 	if (ret)
 		return ret;
+	ret = syscon_shared_get(&ni->glb_rst, "cortina,glb", CA_NI_GLB_BLOCK_RESET);
+	if (ret)
+		return dev_err_probe(dev, ret, "GLB syscon (block_reset)\n");
 
 	/* ★ Release the internal-GPHY <-> NI datapath sub-blocks from ...
 	 * dev/MEASURED-cortina-ni.c.md sec 15. */
-	if (ni->win[CA_NI_WIN_GLB]) {
-		void __iomem *glb = ni->win[CA_NI_WIN_GLB];
+	{
 		/* ★★ build64: the EXACT stock ca_ni_global_reset sequence ...
 		 * dev/MEASURED-cortina-ni.c.md sec 16.  The early initcall above
 		 * has normally already done this; repeating it costs 105 ms and
 		 * keeps probe correct on a kernel where the initcall did not run. */
-		u32 was = readl(glb + CA_NI_GLB_BLOCK_RESET);
+		u32 was = syscon_shared_read(&ni->glb_rst);
 
-		cortina_ni_ne_quiesce(glb);
-		dev_info(dev, "ne-reset: sequential ni,l2fe,l2tm,l3fe,tqm at probe start (0x%08x -> 0x%08x)\n",
-			 was, readl(glb + CA_NI_GLB_BLOCK_RESET));
+		cortina_ni_ne_quiesce(&ni->glb_rst);
+		dev_info(dev, "ne-reset: sequential ni,l2fe,l2tm,l3fe,tqm at probe start (0x%08x -> 0x%08x, other owners' bits 0x%08x kept)\n",
+			 was, syscon_shared_read(&ni->glb_rst), ni->glb_rst.others);
 	}
 
 	/* ★ NE block reset DISABLED (storm bisect test): our L2FE ...
@@ -1127,13 +1095,32 @@ static int cortina_ni_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	/* without the uC patch the PHYs are ready at start: stock's PHY init comes from cortina,gphy-stock */
+	ni->gphy_uc_patch = of_property_read_bool(dev->of_node, "cortina,gphy-uc-patch");
+	if (!ni->gphy_uc_patch)
+		memset(ni->gphy_patched, true, sizeof(ni->gphy_patched));
+
+	ret = eth_ind_entry_dt(dev->of_node, "cortina,my-mac-cam", ni->winsz[CA_NI_WIN_NI], ni->my_mac_cam);
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "cortina,my-mac-cam: <access entry> in the NE window expected\n");
+	ni->my_mac_cam_on = ret;
+	ni->fdb_key_scind = of_property_read_bool(dev->of_node, "cortina,fdb-key-scind");
+
 	cortina_ni_scan_phys(ni);
 
 	ret = cortina_ni_tx_probe(ni);
 	if (ret)
 		return ret;
 
+	ret = cortina_ni_ports_probe(ni);
+	if (ret)
+		return ret;
+
 	ret = cortina_ni_rx_probe(ni);
+	if (ret)
+		return ret;
+
+	ret = cortina_ni_qmmon_probe(ni);
 	if (ret)
 		return ret;
 
@@ -1143,6 +1130,11 @@ static int cortina_ni_probe(struct platform_device *pdev)
 	ret = cortina_ni_flowoffload_probe(ni);
 	if (ret)
 		dev_warn(dev, "L3FE flow offload disabled (%d)\n", ret);
+	if (IS_ENABLED(CONFIG_CORTINA_NI_RTL8277C)) {
+		ret = cortina_ni_l2flow_probe(ni);
+		if (ret)
+			dev_warn(dev, "socket flower offload disabled (%d)\n", ret);
+	}
 
 	/* ★ EVERY hand-debugging dump this driver has, in ONE generic ...
 	 * dev/MEASURED-cortina-ni.c.md sec 28. */
@@ -1158,8 +1150,25 @@ static int cortina_ni_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	ret = eth_ports_publish(dev, &ni->ports);
+	if (ret)
+		return ret;
+
 	dev_info(dev, "M2c probe complete\n");
 	return 0;
+}
+
+/* A failed probe stops the engine before devres frees the rings it may still DMA through: the unit boots on, no netdev */
+static int cortina_ni_probe(struct platform_device *pdev)
+{
+	int ret = cortina_ni_probe_engine(pdev);
+	struct cortina_ni *ni = platform_get_drvdata(pdev);
+
+	if (ret && ret != -EPROBE_DEFER && ni && !IS_ERR_OR_NULL(ni->glb_rst.map)) {
+		cortina_ni_ne_quiesce(&ni->glb_rst);
+		dev_err(&pdev->dev, "probe failed (%d): NE quiesced, this boot has no NE netdev\n", ret);
+	}
+	return ret;
 }
 
 static const struct of_device_id cortina_ni_of_match[] = {

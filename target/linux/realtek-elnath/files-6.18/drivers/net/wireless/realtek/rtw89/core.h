@@ -3392,6 +3392,7 @@ struct rtw89_ra_info {
 
 #define RTW89_MAX_RX_AGG_NUM 64
 #define RTW89_MAX_TX_AGG_NUM 128
+#define RTW89_MAX_TX_AMSDU_FRAGS 16
 
 struct rtw89_ampdu_params {
 	u16 agg_num;
@@ -3502,6 +3503,7 @@ struct rtw89_efuse {
 	u8 rfe_type;
 	char country_code[2];
 	u8 adc_td;
+	bool cal_blank;	/* no TSSI calibration in the logical map */
 };
 
 struct rtw89_phy_rate_pattern {
@@ -5984,6 +5986,13 @@ struct rtw89_dev {
 	 * Manipulated only under rtw89_dev_list_mutex in core.c.
 	 */
 	struct list_head sibling_entry;
+
+	/* The calibration overlay asked of userspace (efuse.c): the logical map it
+	 * completes until answered; cal_done is complete when nothing is pending.
+	 */
+	u8 *cal_map;
+	u32 cal_map_size;
+	struct completion cal_done;
 
 	bool dbcc_en;
 	bool support_mlo;

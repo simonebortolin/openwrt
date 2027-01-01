@@ -41,7 +41,7 @@ CONFIG_BUILTIN_RETURN_ADDRESS_STRIPS_PAC=y
 CONFIG_CC_HAVE_SHADOW_CALL_STACK=y
 CONFIG_CC_HAVE_STACKPROTECTOR_SYSREG=y
 CONFIG_CLONE_BACKWARDS=y
-CONFIG_CMDLINE="console=ttyS0,115200 rootfstype=squashfs ubi.mtd=ubi_device ubi.block=0,ubi_r1 root=/dev/ubiblock0_6 cfg80211.ieee80211_regdom=BO"
+CONFIG_CMDLINE="console=ttyS0,115200 rootfstype=squashfs ubi.mtd=ubi_device ubi.block=0,ubi_r1 root=/dev/ubiblock0_6"
 CONFIG_CMDLINE_FORCE=y
 CONFIG_COMMON_CLK=y
 CONFIG_COMPACT_UNEVICTABLE_DEFAULT=1
@@ -51,6 +51,7 @@ CONFIG_CONTEXT_TRACKING_IDLE=y
 CONFIG_CORTINA_GPON=y
 CONFIG_CORTINA_NI=y
 CONFIG_CORTINA_NI_FLOWOFFLOAD=y
+# CONFIG_CORTINA_NI_RTL8277C is not set
 CONFIG_CPU_LITTLE_ENDIAN=y
 CONFIG_CPU_MITIGATIONS=y
 CONFIG_CPU_RMAP=y
@@ -286,8 +287,8 @@ CONFIG_WLAN_VENDOR_REALTEK=y
 # caused the ~half-boots SoC hang @26s on the 2.4G path. RTL_CARDS is default-y,
 # so keep it explicitly off.
 # CONFIG_RTL_CARDS is not set
-# 5 GHz RTW8852CE [10ec:c852] behind pcie0 -- mainline rtw89, built-in like the
-# rest of the WLAN stack.  Firmware embedded via EXTRA_FIRMWARE (the OpenWrt
+# 5 GHz RTW8852CE [10ec:c852] behind pcie0 -- mainline rtw89; rtl9607f/config-default
+# makes the drivers modules (kmod-rtw89-elnath) so procd hotplug serves their calibration.  Firmware embedded via EXTRA_FIRMWARE (the OpenWrt
 # rtl8852ce-firmware package needs the linux-firmware tarball, absent from dl/).
 CONFIG_RTW89=y
 CONFIG_RTW89_CORE=y

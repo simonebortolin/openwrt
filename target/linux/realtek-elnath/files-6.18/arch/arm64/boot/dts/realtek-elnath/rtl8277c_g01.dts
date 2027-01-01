@@ -20,6 +20,117 @@
 		device_type = "memory";
 		reg = <0x00 0x00 0x00 0x20000000>;	/* 512 MiB (stock kernel log) */
 	};
+
+	/* The crash record (pstore/ramoops), read back from /sys/fs/pstore on the next boot: the family's own place for
+	 * it (the RTL9607F stock tree's ramoops@bc80000), above the NE pool, below BL31's buffers. DRAM survives a warm
+	 * reset, so it answers a panic or a watchdog bite, never a power cut. */
+	reserved-memory {
+		#address-cells = <0x02>;
+		#size-cells = <0x02>;
+		ranges;
+
+		ramoops@bc80000 {
+			compatible = "ramoops";
+			reg = <0x00 0x0bc80000 0x00 0x20000>;	/* 128 KiB */
+			record-size  = <0x00004000>;	/*  16 KiB per oops/panic */
+			console-size = <0x00010000>;	/*  64 KiB rolling console */
+		};
+	};
+
+	/* the stock DTB's rtk_gpio_led pins and polarities; the LAN lamps follow cortina-ni's per-port link trigger (stock:
+	 * LED_EPHYn = port n), xge1 the netdev trigger (board.d/01_leds), gpon1 the PON's ONUs in service (stock:
+	 * gpondev's port status); the rest are held off as stock leaves them, gpon2 because the G01 has one PON */
+	leds {
+		compatible = "gpio-leds";
+
+		led-power {
+			label = "g01:green:power";
+			gpios = <&gpio0 11 0>;
+			default-state = "on";
+		};
+		led-ge4 {
+			label = "g01::ge4";
+			gpios = <&gpio0 4 1>;
+			linux,default-trigger = "cortina-ni-port0-link";
+		};
+		led-ge3 {
+			label = "g01::ge3";
+			gpios = <&gpio0 3 1>;
+			linux,default-trigger = "cortina-ni-port1-link";
+		};
+		led-ge2 {
+			label = "g01::ge2";
+			gpios = <&gpio0 1 1>;
+			linux,default-trigger = "cortina-ni-port2-link";
+		};
+		led-ge1 {
+			label = "g01::ge1";
+			gpios = <&gpio0 0 1>;
+			linux,default-trigger = "cortina-ni-port3-link";
+		};
+		led-xge1 {
+			label = "g01::xge1";
+			gpios = <&gpio0 12 0>;
+			default-state = "off";
+		};
+		led-gpon1 {
+			label = "g01::gpon1";
+			gpios = <&gpio3 11 1>;
+			linux,default-trigger = "gpon-olt-onu";
+		};
+		led-gpon2 {
+			label = "g01::gpon2";
+			gpios = <&gpio3 12 1>;
+			default-state = "off";
+		};
+		led-pon {
+			label = "g01::pon";
+			gpios = <&gpio0 9 1>;
+			default-state = "off";
+		};
+		led-los {
+			label = "g01::los";
+			gpios = <&gpio0 10 1>;
+			default-state = "off";
+		};
+		led-ppp {
+			label = "g01:green:ppp";
+			gpios = <&gpio0 2 1>;
+			default-state = "off";
+		};
+		led-usb {
+			label = "g01::usb";
+			gpios = <&gpio0 7 0>;
+			default-state = "off";
+		};
+	};
+
+	/* reset = the stock DTB's btn_reset (group 0 pin 8, active low, KEY_RESTART 0x198); polled: our GPIO driver has no irqchip */
+	keys {
+		compatible = "gpio-keys-polled";
+		poll-interval = <100>;
+
+		reset {
+			label = "reset";
+			gpios = <&gpio0 8 1>;
+			linux,code = <0x198>;
+		};
+	};
+};
+
+/* stock's ca-ne leaves bank0 pin15 an output driven high (ca_pon_laser_tx_disable_set: the ONU-side PON laser
+ * disabled); held the same here */
+&gpio0 {
+	pon-laser-tx-disable-hog {
+		gpio-hog;
+		gpios = <15 0>;
+		output-high;
+		line-name = "pon-laser-tx-disable";
+	};
+};
+
+&soc_thermal {
+	deviation = <5000>;	/* the stock tree's value */
 };
 
 /* The SPI-NAND (W25N01GV, 128 MiB, 2 KiB pages, 128 KiB blocks): the stock U-Boot env's mtdparts. Our image is
@@ -58,6 +169,56 @@
 				label = "ubi_device";
 				reg = <0x340000 0x7880000>;
 			};
+		};
+	};
+};
+
+/* the USB-A port: VBUS switched by bank3 pin4 (stock usb-vbus-gpio) */
+&usb2phy {
+	status = "okay";
+};
+
+&usb3phy {
+	vbus-gpios = <&gpio3 4 0>;
+	status = "okay";
+};
+
+&i2c0 {
+	status = "okay";
+};
+
+/* the xge1 SFP+ cage: stock's board table (libportmap g01v, fiber port 1): module present bank3 pin7, LOS pin2,
+ * TX disable pin0; cortina-ni is its phylink upstream and sets xge1 at the module's speed (10G or 1G) */
+/ {
+	sfp_xge1: sfp {
+		compatible = "sff,sfp";
+		i2c-bus = <&i2c0>;
+		mod-def0-gpios = <&gpio3 7 1>;
+		los-gpios = <&gpio3 2 0>;
+		tx-disable-gpios = <&gpio3 0 0>;
+	};
+};
+
+&ni_xge1 {
+	sfp = <&sfp_xge1>;
+};
+
+/* the PON node (the GPON MAC and its E21/E31 cores) on NI port 4's HSGMII: stock ca-ne.ko "Port 4 connect to HSGMII",
+ * its kmsg "ethernet port 4 interface type: 10"; the node's 0x88b6 tunnel and the ONUs' data are untagged on it (the
+ * node answers in the form it was asked: untagged, or VID 4095 as stock's eth0.6.4095 sends), so the netdev is the raw
+ * port, which gpon_olt_node takes by its name */
+&ni_ports {
+	port@4 {
+		reg = <4>;
+		label = "node";
+		phy-mode = "2500base-x";
+		/* stock's gpio-reset "pcie0_device": while it is held the node's end of the SerDes stays dead */
+		reset-gpios = <&gpio3 5 1>;
+		reset-assert-us = <150000>;
+
+		fixed-link {
+			speed = <2500>;
+			full-duplex;
 		};
 	};
 };

@@ -1133,6 +1133,9 @@ rtw89_core_tx_update_desc_info(struct rtw89_dev *rtwdev,
 		pkt_type = rtw89_core_tx_btc_spec_pkt_notify(rtwdev, tx_req);
 		rtw89_core_tx_update_he_qos_htc(rtwdev, tx_req, pkt_type);
 		rtw89_core_tx_update_ampdu_info(rtwdev, tx_req, pkt_type);
+		/* stock PE1 writes body3 BK = !AGG_EN on every data frame;
+		 * the EAPOL/a_ctrl bk=true above must survive, so OR it in */
+		desc_info->bk |= !desc_info->agg_en;
 		rtw89_core_tx_update_llc_hdr(rtwdev, desc_info, skb);
 		break;
 	case RTW89_CORE_TX_TYPE_FWCMD:
@@ -2260,7 +2263,6 @@ static void rtw89_core_cancel_6ghz_probe_tx(struct rtw89_dev *rtwdev,
 	struct ieee80211_mgmt *mgmt = (struct ieee80211_mgmt *)skb->data;
 	struct list_head *pkt_list = rtwdev->scan_info.pkt_list;
 	struct rtw89_pktofld_info *info;
-	const u8 *ies = mgmt->u.beacon.variable, *ssid_ie;
 	bool queue_work = false;
 
 	if (rx_status->band != NL80211_BAND_6GHZ)
@@ -2271,19 +2273,8 @@ static void rtw89_core_cancel_6ghz_probe_tx(struct rtw89_dev *rtwdev,
 		return;
 	}
 
-	ssid_ie = cfg80211_find_ie(WLAN_EID_SSID, ies, skb->len);
-
 	list_for_each_entry(info, &pkt_list[NL80211_BAND_6GHZ], list) {
 		if (ether_addr_equal(info->bssid, mgmt->bssid)) {
-			info->cancel = true;
-			queue_work = true;
-			continue;
-		}
-
-		if (!ssid_ie || ssid_ie[1] != info->ssid_len || info->ssid_len == 0)
-			continue;
-
-		if (memcmp(&ssid_ie[2], info->ssid, info->ssid_len) == 0) {
 			info->cancel = true;
 			queue_work = true;
 		}
@@ -5574,6 +5565,7 @@ int rtw89_core_start(struct rtw89_dev *rtwdev)
 
 	return 0;
 }
+EXPORT_SYMBOL(rtw89_core_start);
 
 void rtw89_core_stop(struct rtw89_dev *rtwdev)
 {
@@ -5623,6 +5615,7 @@ void rtw89_core_stop(struct rtw89_dev *rtwdev)
 	rtw89_mac_pwr_off(rtwdev);
 	rtw89_hci_reset(rtwdev);
 }
+EXPORT_SYMBOL(rtw89_core_stop);
 
 u8 rtw89_acquire_mac_id(struct rtw89_dev *rtwdev)
 {
@@ -6320,7 +6313,8 @@ static int rtw89_core_register_hw(struct rtw89_dev *rtwdev)
 	ieee80211_hw_set(hw, REPORTS_TX_ACK_STATUS);
 	ieee80211_hw_set(hw, AMPDU_AGGREGATION);
 	ieee80211_hw_set(hw, RX_INCLUDES_FCS);
-	ieee80211_hw_set(hw, TX_AMSDU);
+	ieee80211_hw_set(hw, TX_AMSDU);	/* capped below: unbounded, a 60 B flow collapses under overload */
+	hw->max_tx_fragments = RTW89_MAX_TX_AMSDU_FRAGS;
 	ieee80211_hw_set(hw, SUPPORT_FAST_XMIT);
 	ieee80211_hw_set(hw, SUPPORTS_AMSDU_IN_AMPDU);
 	ieee80211_hw_set(hw, SUPPORTS_PS);
@@ -6638,6 +6632,8 @@ struct rtw89_dev *rtw89_alloc_ieee80211_hw(struct device *device,
 	rtwdev->fw.req.firmware = firmware;
 	rtwdev->fw.fw_format = fw_format;
 	rtwdev->support_mlo = support_mlo;
+	init_completion(&rtwdev->cal_done);
+	complete_all(&rtwdev->cal_done);
 
 	rtw89_debug(rtwdev, RTW89_DBG_CHAN, "probe driver %s chanctx\n",
 		    no_chanctx ? "without" : "with");
@@ -6655,6 +6651,7 @@ EXPORT_SYMBOL(rtw89_alloc_ieee80211_hw);
 
 void rtw89_free_ieee80211_hw(struct rtw89_dev *rtwdev)
 {
+	wait_for_completion(&rtwdev->cal_done);
 	kfree(rtwdev->ops);
 	kfree(rtwdev->rfe_data);
 	release_firmware(rtwdev->fw.req.firmware);

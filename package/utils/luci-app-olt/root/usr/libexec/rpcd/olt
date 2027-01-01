@@ -5,6 +5,7 @@
 # (/proc/ponvirt_olt, one "onu ..." line per ONU); with no table it answers an error, never an empty list.
 . /usr/share/libubox/jshn.sh
 . /lib/functions/olt.sh
+. /lib/functions/olt_oplog.sh
 
 TABLE=$OLT_TABLE
 
@@ -29,10 +30,13 @@ onu_fields() {
 			for key in name nap; do
 				tag=$(uci -q get "olt.onu_$value.$key") && json_add_string "$key" "$tag"
 			done
+			for key in line_profile service_profile; do
+				tag=$(uci -q get "olt.onu_$value.$key") && json_add_int "$key" "$tag"
+			done
 			;;
 		online) json_add_boolean online "$value" ;;
 		tx|rx) json_add_int "omci_$key" "$value" ;;
-		gem|alloc|vlan|ups|losses|rtd|eqd|distance_m) json_add_int "$key" "$value" ;;
+		gem|alloc|vlan|ups|losses|rtd|eqd|distance_m|pbit|us_mbps|us_cir_mbps|us_cbs|us_pbs|mac_limit|uni_mac_limit) json_add_int "$key" "$value" ;;
 		up_s)
 			json_add_int uptime_s "$value"
 			[ "$value" -gt 0 ] && json_add_int last_up $((now - value))
@@ -79,6 +83,28 @@ onu_ports() {
 	json_close_array
 }
 
+# the line profile's GEM ports beyond the service's
+# ("gem <onu> <gem> alloc <a> tcont <t> vlan <v> pbits <hex> us_mbps <m> us_cir_mbps <c> us_cbs <b> us_pbs <b>")
+onu_gems() {
+	local tag onu gem k1 alloc k2 tcont k3 vlan k4 pbits k5 mbps k6 cir k7 cbs k8 pbs rest
+	json_add_array gems
+	while read -r tag onu gem k1 alloc k2 tcont k3 vlan k4 pbits k5 mbps k6 cir k7 cbs k8 pbs rest; do
+		[ "$tag $onu" = "gem $1" ] || continue
+		json_add_object
+		json_add_int gem "$gem"
+		json_add_int alloc "$alloc"
+		json_add_int tcont "$tcont"
+		json_add_int vlan "$vlan"
+		json_add_string pbits "$pbits"
+		json_add_int us_mbps "$mbps"
+		json_add_int us_cir_mbps "$cir"
+		json_add_int us_cbs "$cbs"
+		json_add_int us_pbs "$pbs"
+		json_close_object
+	done < "$TABLE"
+	json_close_array
+}
+
 # the main SSID of each band the OLT manages ("wifi <onu> <band> enabled <e> state <s> why <w> ssid <rest of line>")
 onu_wifi() {
 	local tag onu band k1 enabled k2 state k3 why k4 ssid
@@ -94,6 +120,64 @@ onu_wifi() {
 		json_close_object
 	done < "$TABLE"
 	json_close_array
+}
+
+# onu_hgu: a routing ONU's stored settings, each with what became of it on the ONU; never a password
+# onu_hgu_set: one of them replaced (settings empty: cleared), kept for the next boot only when the kernel takes it; an
+# empty password keeps the stored one
+hgu_call() {
+	local sn item settings password err= owner line
+	json_get_var sn sn
+	json_get_var item item
+	json_get_var settings settings
+	json_get_var password password
+	json_init
+	case "$sn" in ''|*[!A-Za-z0-9]*) err="sn: letters and digits only" ;; esac
+	if [ "$1" = onu_hgu ]; then
+		[ -z "$err" ] || json_add_string error "$err"
+		json_add_array items
+		[ -z "$err" ] && [ -r "$OLT_HGU" ] && while read -r owner item settings; do
+			[ "$owner" = "$sn" ] || continue
+			json_add_object
+			json_add_string item "$item"
+			json_add_string settings "$(echo "$settings" | sed 's/ password=[^ ]*$//')"
+			set -- $(awk -v sn="$sn" -v item="$item" '$1 == "onu" { id = $4 == sn ? $2 : "" }
+				$1 == "hgu" && id != "" && $2 == id && $3 == item {
+				got = ""
+				for (i = 12; i <= NF; i++) if ($i ~ /^got_/) got = got " " substr($i, 5)
+				print $5, $7, $9, $11 got }' "$(olt_hgu_table)" 2>/dev/null)
+			json_add_string state "${1:-offline}"
+			[ "$1" = fail ] && { json_add_string why "$2"; json_add_int me "$3"; json_add_int result "$4"; }
+			[ $# -gt 4 ] && shift 4 && json_add_string got "$*"
+			json_close_object
+		done < "$OLT_HGU"
+		json_close_array
+		json_dump
+		return
+	fi
+	case "$item" in wan[0-7]|acl|lan|user|admin) ;; *) err="item: wan0 to wan7, acl, lan, user or admin" ;; esac
+	case " $settings" in
+	*[!\ -~]*) err="settings: <key>=<value> separated by spaces" ;;
+	*" password="*) err="the password goes in its own argument" ;;
+	esac
+	case "$password" in *[!!-~]*) err="password: printable characters without spaces" ;; esac
+	[ -z "$err" ] && [ -e "$OLT_TABLE" ] && ! uci -q get "olt.onu_$sn" >/dev/null &&
+		err="add $sn first: its settings are kept with it"
+	line=$settings	# the password last: a value may hold "password=", never a space
+	case "$item $settings " in user*=*|admin*=*|*" mode=pppoe "*)
+		[ -n "$password" ] || password=$(olt_hgu_kept "$sn" "$item" | sed -n 's/.* password=//p')
+		line="$settings password=$password"
+		;;
+	esac
+	[ -n "$err" ] || err=$(olt_onu_hgu "$sn" "$item" "${line:-clear}" 2>&1)
+	if [ -n "$err" ]; then
+		json_add_string error "$err"
+	elif olt_hgu_keep "$sn" "$item" "${line:-clear}"; then
+		json_add_boolean ok 1
+	else
+		json_add_string error "$item of $sn applied, but not saved in $OLT_HGU"
+	fi
+	json_dump
 }
 
 # wire <dev> us <n> ds <n> drop <n> pon0 rx <n> tx <n>
@@ -137,9 +221,313 @@ port_object() {
 		for (i = 3; i < NF; i++) { if ($i == "online" && $(i + 1) == "1") on = 1; if ($i == "olt_rx_dbm" && $(i + 1) != "-") rx = $(i + 1) }
 		if (on) { o++; if (rx != "" && (w == "" || rx + 0 < w + 0)) w = rx } }
 		END { printf "%d %d %s\n", n, o, (w == "" ? "-" : w) }' "$TABLE")
+	json_add_int line_profile "$(uci -q get "olt.$port.line_profile" || echo 1)"
+	json_add_int service_profile "$(uci -q get "olt.$port.service_profile" || echo 1)"
+	# the bridge's MAC table settings, read back from the kernel
+	if br=$(olt_bridge 2>/dev/null); then
+		json_add_string bridge "$br"
+		ageing=$(cat "/sys/class/net/$br/bridge/ageing_time" 2>/dev/null) && json_add_int mac_ageing $(((ageing + 50) / 100))
+		for key in fdb_max_learned:mac_learn_limit fdb_n_learned:mac_learned; do
+			v=$(ip -d link show dev "$br" 2>/dev/null | sed -n "s/.* ${key%:*} \([0-9]*\).*/\1/p")
+			[ -z "$v" ] || json_add_int "${key#*:}" "$v"
+		done
+	fi
 	json_add_int onus "$1"
 	json_add_int online "$2"
 	[ "$3" = - ] || json_add_string worst_olt_rx_dbm "$3"
+}
+
+# switch_read: the switch (olt_switch.sh) as JSON fields: the uplink VLAN mode, the VLAN table, every bridge port's
+# settings and RSTP state, the lags, RSTP, the mirror
+switch_read() {
+	local s v p d key br t
+	json_add_string uplink_vlan "$(olt_uplink_mode)"
+	json_add_array vlans
+	for s in $(olt_sections vlan); do
+		json_add_object
+		json_add_string section "$s"
+		json_add_int vid "$(uci -q get "olt.$s.vid")"
+		v=$(uci -q get "olt.$s.name") && json_add_string name "$v"
+		json_close_object
+	done
+	json_close_array
+	json_add_array ports
+	br=$(olt_switch_bridge 2>/dev/null) && for d in /sys/class/net/$br/brif/*; do
+		[ -e "$d" ] || continue
+		p=${d##*/}
+		json_add_object
+		json_add_string dev "$p"
+		json_add_int pvid "$(uci -q get "olt.$p.pvid" || echo 1)"
+		for key in untagged tagged; do
+			json_add_array "$key"
+			for v in $(uci -q get "olt.$p.$key"); do json_add_int "" "$v"; done
+			json_close_array
+		done
+		json_add_boolean isolate "$(cat "$d/isolated")"
+		case "$(cat "$d/state")" in
+		0) v=disabled ;; 1) v=listening ;; 2) v=learning ;; 3) v=forwarding ;; 4) v=blocking ;; *) v=unknown ;;
+		esac
+		json_add_string stp_state "$v"
+		bridge -d link show dev "$p" | grep -q "locked on" && json_add_boolean locked 1 || json_add_boolean locked 0
+		for key in rate_ingress rate_egress $SWITCH_PORT_CTL; do
+			v=$(uci -q get "olt.$p.$key") && json_add_string "$key" "$v"
+		done
+		json_close_object
+	done
+	json_close_array
+	for t in protocol_vlan mdb; do
+		json_add_array "${t}s"
+		for s in $(olt_sections "$t"); do
+			json_add_object
+			json_add_string section "$s"
+			for key in $(switch_opts "$t"); do v=$(uci -q get "olt.$s.$key") && json_add_string "$key" "$v"; done
+			json_close_object
+		done
+		json_close_array
+	done
+	json_add_object igmp
+	for key in $(switch_opts igmp); do v=$(uci -q get "olt.igmp.$key") && json_add_string "$key" "$v"; done
+	json_add_array groups	# the bridge's multicast groups now, joined (temp) or static (permanent)
+	[ -n "$br" ] && while read -r p g v s; do
+		json_add_object
+		json_add_string port "$p"
+		json_add_string group "$g"
+		json_add_int vid "$v"
+		json_add_string state "$s"
+		json_close_object
+	done <<EOF
+$(bridge mdb show br "$br" | awk '{ p = g = s = ""; v = 0; for (i = 1; i < NF; i++) { if ($i == "port") p = $(i + 1);
+	else if ($i == "grp") g = $(i + 1); else if ($i == "vid") v = $(i + 1) } if ($0 ~ / permanent/) s = "static";
+	else s = "joined"; if (p != "") print p, g, v, s }')
+EOF
+	json_close_array
+	json_close_object
+	json_add_array lags
+	for s in $(olt_sections lag); do
+		json_add_object
+		json_add_string name "$s"
+		json_add_array ports
+		for v in $(uci -q get "olt.$s.ports"); do json_add_string "" "$v"; done
+		json_close_array
+		json_add_string mode "$(uci -q get "olt.$s.mode" || echo lacp)"
+		json_add_string hash "$(uci -q get "olt.$s.hash" || echo layer2)"
+		json_close_object
+	done
+	json_close_array
+	json_add_object stp
+	json_add_boolean enabled "$(uci -q get olt.stp.enabled || echo 0)"
+	for key in priority hello_time max_age forward_delay; do
+		v=$(uci -q get "olt.stp.$key") && json_add_int "$key" "$v"
+	done
+	json_close_object
+	json_add_object mirror
+	v=$(uci -q get olt.mirror.dest) && json_add_string dest "$v"
+	for key in ingress egress; do
+		json_add_array "$key"
+		for v in $(uci -q get "olt.mirror.$key"); do json_add_string "" "$v"; done
+		json_close_array
+	done
+	json_close_object
+}
+
+SWITCH_PORT_CTL="storm_broadcast storm_multicast storm_unicast storm_unit storm_ifg prio mac_limit mac_auth mac_flapping igmp_router igmp_fast_leave"
+
+# switch_opts <type>: the options of a switch section type, non-zero for another type
+switch_opts() {
+	case "$1" in
+	vlan) echo "vid name" ;;
+	port) echo "pvid untagged tagged isolate rate_ingress rate_egress $SWITCH_PORT_CTL" ;;
+	lag) echo "ports mode hash" ;;
+	stp) echo "enabled priority hello_time max_age forward_delay" ;;
+	mirror) echo "dest ingress egress" ;;
+	protocol_vlan) echo "port ethertype vid prio" ;;
+	igmp) echo "snooping querier aging last_member_interval last_member_count unknown" ;;
+	mdb) echo "group port vid" ;;
+	*) return 1 ;;
+	esac
+}
+
+# switch_stage <type> <name>: the request's "values" object staged as UCI olt.<name> of that type, uncommitted; an option
+# absent from it is deleted
+switch_stage() {
+	local type=$1 name=$2 opts key keys t v i idx
+	opts=$(switch_opts "$type") || {
+		echo "type: vlan, port, lag, stp, mirror, protocol_vlan, igmp or mdb, not '$type'" >&2
+		return 1
+	}
+	case "$type" in stp|mirror|igmp) name=$type ;; esac
+	case "$name" in ''|*[!A-Za-z0-9_]*) echo "name: letters, digits and _, not '$name'" >&2; return 1 ;; esac
+	t=$(uci -q get "olt.$name") && [ "$t" != "$type" ] && { echo "olt.$name is a $t section, not a $type" >&2; return 1; }
+	uci set "olt.$name=$type" || return 1
+	for key in $opts; do uci -q delete "olt.$name.$key"; done
+	json_select values || return 0
+	json_get_keys keys
+	for key in $keys; do
+		olt_in "$key" $opts || { json_select ..; echo "$type: no option '$key' (options: $opts)" >&2; return 1; }
+		json_get_type t "$key"
+		if [ "$t" = array ]; then
+			json_select "$key"
+			json_get_keys idx
+			for i in $idx; do
+				json_get_var v "$i"
+				uci add_list "olt.$name.$key=$v" || { json_select ..; json_select ..; return 1; }
+			done
+			json_select ..
+		else
+			json_get_var v "$key"
+			uci set "olt.$name.$key=$v" || { json_select ..; return 1; }
+		fi
+	done
+	json_select ..
+}
+
+# commit_applied <apply function> <stage error>: the staged UCI olt applied and kept, else reverted and the kept settings
+# applied again
+commit_applied() {
+	local err=$2 again
+	[ -z "$err" ] && err=$($1 2>&1) && {
+		uci commit olt && json_add_boolean ok 1 || json_add_string error "applied, but not saved in /etc/config/olt"
+		return
+	}
+	uci revert olt
+	again=$($1 2>&1) || logger -t olt -p daemon.err "$1: the kept settings not applied again: $again"
+	json_add_string error "$err"
+}
+
+# acl_stage: the request's "service" and "allow" (IPv4/IPv6 addresses or prefixes; none: open) staged as UCI
+# olt.<service>=mgmt_acl, uncommitted
+acl_stage() {
+	local svc t idx i v
+	json_get_var svc service
+	olt_acl_service "$svc" >/dev/null || return 1
+	t=$(uci -q get "olt.$svc") && [ "$t" != mgmt_acl ] && { echo "olt.$svc is a $t section, not a mgmt_acl" >&2; return 1; }
+	uci set "olt.$svc=mgmt_acl" || return 1
+	uci -q delete "olt.$svc.allow"
+	json_select allow || return 0
+	json_get_keys idx
+	for i in $idx; do
+		json_get_var v "$i"
+		uci add_list "olt.$svc.allow=$v" || { json_select ..; return 1; }
+	done
+	json_select ..
+}
+
+# acl_read: each service of the management ACL: its ports and its allow list (empty: open to every host)
+acl_read() {
+	local svc a
+	json_add_object services
+	for svc in $OLT_ACL_SERVICES; do
+		json_add_object "$svc"
+		json_add_string ports "$(olt_acl_service "$svc")"
+		json_add_array allow
+		[ "$(uci -q get "olt.$svc")" = mgmt_acl ] && for a in $(uci -q get "olt.$svc.allow"); do json_add_string "" "$a"; done
+		json_close_array
+		json_close_object
+	done
+	json_close_object
+}
+
+# upgrade_read: every ONU's image download: state none|due|sending|activated|done|failed, progress in %; a failed one with
+# the step it stopped at, why, and the ONU's OMCI result code
+upgrade_read() {
+	local w sn w2 online w3 state w4 sent w5 len w6 step w7 why w8 result
+	[ -r "$OLT_UPGRADE" ] || { json_add_string error "no PON MAC here can upgrade an ONU: $OLT_UPGRADE is missing"; return; }
+	json_add_array onus
+	while read -r w sn w2 online w3 state w4 sent w5 len w6 step w7 why w8 result; do
+		json_add_object
+		json_add_string sn "$sn"
+		json_add_boolean online "$online"
+		json_add_string state "$state"
+		[ "$len" -gt 0 ] && json_add_int progress $((sent * 100 / len))
+		if [ "$state" = failed ]; then
+			json_add_string step "$step"
+			json_add_string why "$why"
+			json_add_int result "$result"
+		fi
+		json_close_object
+	done < "$OLT_UPGRADE"
+	json_close_array
+}
+
+# switch_call <method>: the switch, ACL and ONU upgrade methods; they need no PON port, so they run before the PON table check
+switch_call() {
+	local type name err dev vlan temp vcc bias tx rx key v
+	case "$1" in
+	switch)
+		json_init
+		switch_read
+		json_dump
+		;;
+	switch_set|switch_delete)
+		# one switch section (type vlan|port|lag|stp|mirror|protocol_vlan|igmp|mdb, name: a VLAN's own, a port's or a
+		# lag's netdev, any for protocol_vlan and mdb) set from
+		# "values" {option: value or [values]}, or deleted; applied, kept in UCI olt only when applied
+		json_get_var type type
+		json_get_var name name
+		case "$type" in stp|mirror|igmp) name=$type ;; esac
+		if [ "$1" = switch_set ]; then
+			err=$(switch_stage "$type" "$name" 2>&1) && err=
+		elif [ -z "$type" ] || [ "$(uci -q get "olt.$name")" != "$type" ]; then
+			err="no $type '$name'"
+		else
+			err=$(uci delete "olt.$name" 2>&1) && err=
+		fi
+		json_init
+		commit_applied olt_switch_apply "$err"
+		json_dump
+		;;
+	mac_flush)
+		# the learnt MAC entries of the bridge, of one port (dev) and/or one VLAN (vlan); static entries stay
+		json_get_var dev dev
+		json_get_var vlan vlan
+		json_init
+		if err=$(olt_mac_flush "$dev" "$vlan" 2>&1); then json_add_boolean ok 1; else json_add_string error "$err"; fi
+		json_dump
+		;;
+	uplink_optics)
+		# each SFP module's digital diagnostics, from the kernel sfp driver (hwmon)
+		json_init
+		json_add_array modules
+		while read -r name temp vcc bias tx rx; do
+			[ -n "$name" ] || continue
+			json_add_object
+			json_add_string name "$name"
+			for key in temp:temp_c vcc:vcc_v bias:bias_ma tx:tx_dbm rx:rx_dbm; do
+				eval "v=\$${key%%:*}"
+				[ "$v" = - ] || json_add_double "${key#*:}" "$v"
+			done
+			json_close_object
+		done <<EOF
+$(olt_optics)
+EOF
+		json_close_array
+		json_dump
+		;;
+	acl)
+		json_init
+		acl_read
+		json_dump
+		;;
+	acl_set)
+		# one service's allow list replaced, applied to firewall4, kept in UCI olt only when applied
+		err=$(acl_stage 2>&1) && err=
+		json_init
+		commit_applied olt_acl_apply "$err"
+		json_dump
+		;;
+	onu_upgrade)
+		json_get_var sn sn
+		json_get_var file file
+		json_init
+		if err=$(olt_onu_upgrade "$sn" "$file" 2>&1); then json_add_boolean ok 1; else json_add_string error "$err"; fi
+		json_dump
+		;;
+	onu_upgrade_status)
+		json_init
+		upgrade_read
+		json_dump
+		;;
+	esac
 }
 
 case "$1" in
@@ -147,13 +535,31 @@ list)
 	# "port": one PON port of UCI config pon (absent: pon1); ports lists them all
 	echo '{ "ports": {}, "onus": {}, "onu": { "port": "", "id": 1 }, "alarms": {}, "port": { "port": "" },' \
 		'"port_set": { "port": "", "key": "", "value": "" }, "autofind": { "port": "" },' \
-		'"onu_add": { "port": "", "sn": "", "vlan": 0, "name": "", "nap": "" },' \
-		'"onu_set": { "port": "", "sn": "", "vlan": 0, "name": "", "nap": "" }, "onu_delete": { "port": "", "sn": "" },' \
-		'"onu_wifi_set": { "port": "", "sn": "", "band": 0, "ssid": "", "key": "", "enabled": true } }'
+		'"onu_add": { "port": "", "sn": "", "vlan": 0, "name": "", "nap": "", "line_profile": 1, "service_profile": 1 },' \
+		'"onu_set": { "port": "", "sn": "", "vlan": 0, "name": "", "nap": "", "line_profile": 1, "service_profile": 1 },' \
+		'"onu_delete": { "port": "", "sn": "" }, "profiles": { "kind": "" },' \
+		'"profile_set": { "kind": "", "id": 1, "name": "", "pbit": 0, "us_mbps": 0, "cir_mbps": 0, "cbs": 0, "pbs": 0, "uni": "", "mac_limit": 0, "uni_mac_limit": 0, "gems": "" },' \
+		'"profile_delete": { "kind": "", "id": 1 },' \
+		'"onu_wifi_set": { "port": "", "sn": "", "band": 0, "ssid": "", "key": "", "enabled": true },' \
+		'"onu_hgu": { "port": "", "sn": "" }, "onu_hgu_set": { "port": "", "sn": "", "item": "", "settings": "", "password": "" },' \
+		'"onu_reboot": { "port": "", "sn": "" }, "onu_activate": { "port": "", "sn": "", "active": true },' \
+		'"service_ports": {}, "service_port_set": { "id": 1, "name": "", "dev": "", "vlan": 1, "mode": "", "svlan": 1 },' \
+		'"service_port_delete": { "id": 1 }, "mac_table": { "port": "" },' \
+		'"mac_set": { "mac": "", "action": "", "dev": "", "vlan": 0 }, "mac_delete": { "mac": "" },' \
+		'"switch": {}, "switch_set": { "type": "", "name": "", "values": {} }, "switch_delete": { "type": "", "name": "" },' \
+		'"mac_flush": { "dev": "", "vlan": 0 }, "uplink_optics": {}, "acl": {}, "acl_set": { "service": "", "allow": [] },' \
+		'"onu_upgrade": { "sn": "", "file": "" }, "onu_upgrade_status": {} }'
 	;;
 call)
 	read -r input
 	json_load "$input"
+	olt_oplog_call olt "$2" "$input"
+	case "$2" in switch|switch_set|switch_delete|mac_flush|uplink_optics|acl|acl_set|onu_upgrade|onu_upgrade_status)
+		olt_use_port pon1 2>/dev/null || OLT_TABLE=/dev/null
+		switch_call "$2"
+		exit 0
+		;;
+	esac
 	json_get_var port port
 	port=${port:-pon1}
 	if ! olt_use_port "$port"; then
@@ -163,6 +569,11 @@ call)
 		exit 0
 	fi
 	TABLE=$OLT_TABLE
+	case "$2" in onu_hgu|onu_hgu_set)	# an OLT whose PON is a node has them without an ONU table
+		hgu_call "$2"
+		exit 0
+		;;
+	esac
 	[ -r "$TABLE" ] || no_table
 	case "$2" in
 	ports)
@@ -248,19 +659,29 @@ call)
 		json_get_var vlan vlan
 		json_get_var name name
 		json_get_var nap nap
+		json_get_var lp line_profile
+		json_get_var sp service_profile
 		json_init
 		section=olt.onu_$sn
 		err=
 		case "$sn$nap" in *[!A-Za-z0-9_-]*) err="sn and nap: letters, digits, _ and - only" ;; esac
+		# each profile: given, else its saved one, else the port's auto-add one
+		[ -n "$lp" ] || lp=$(uci -q get "$section.line_profile") || lp=$(uci -q get "olt.$port.line_profile") || lp=1
+		[ -n "$sp" ] || sp=$(uci -q get "$section.service_profile") || sp=$(uci -q get "olt.$port.service_profile") || sp=1
+		[ -z "$err" ] && err=$(olt_profile line "$lp" 2>&1 >/dev/null)
+		[ -z "$err" ] && err=$(olt_profile service "$sp" 2>&1 >/dev/null)
 		[ -z "$err" ] && [ "$2" = onu_set ] && ! uci -q get "$section" >/dev/null && err="$sn was never added"
 		if [ -z "$err" ]; then
 			[ -n "$vlan" ] || vlan=$(uci -q get "$section.vlan") ||
 				vlan=$(sed -n 's/^pon .* vlan \([0-9]*\) .*/\1/p' "$TABLE")
-			err=$(olt_onu_apply "$sn" "$vlan" 2>&1)
+			err=$(olt_onu_apply "$sn" "$vlan" 2>&1) && err=$(olt_onu_profile line "$sn" "$lp" 2>&1) &&
+				err=$(olt_onu_profile service "$sn" "$sp" 2>&1)
 		fi
 		if [ -n "$err" ]; then
 			json_add_string error "$err"
-		elif olt_uci_keep "$section" onu "sn=$sn" "port=$port" "vlan=$vlan" ${name:+"name=$name"} ${nap:+"nap=$nap"}; then
+		elif olt_uci_keep "$section" onu "sn=$sn" "port=$port" "vlan=$vlan" "line_profile=$lp" "service_profile=$sp" \
+			${name:+"name=$name"} \
+			${nap:+"nap=$nap"}; then
 			json_add_boolean ok 1
 		else
 			json_add_string error "$sn added, but not saved in /etc/config/olt"
@@ -310,6 +731,271 @@ call)
 		fi
 		json_dump
 		;;
+	profiles)
+		# one kind's profiles (profile 1 even without its section), each with its values and the ONUs added on it
+		json_get_var kind kind
+		json_init
+		if def=$(olt_profile_def "$kind" 2>&1); then
+			set -- $def
+			type=$1 prefix=$2
+			shift 3
+			opts=$*
+			json_add_array profiles
+			for id in $( { echo 1; uci -q show olt | sed -n "s/^olt\.${prefix}_\([0-9]*\)=$type$/\1/p"; } | sort -n -u); do
+				set -- $(olt_profile "$kind" "$id")
+				json_add_object
+				json_add_int id "$id"
+				name=$(uci -q get "olt.${prefix}_$id.name") && json_add_string name "$name"
+				for opt in $opts; do
+					case "$1" in *[!0-9]*) json_add_string "$opt" "$1" ;; *) json_add_int "$opt" "$1" ;; esac
+					shift
+				done
+				json_add_int onus "$(olt_profile_users "$kind" "$id" | grep -c '^onu_')"
+				json_close_object
+			done
+			json_close_array
+		else
+			json_add_string error "$def"
+		fi
+		json_dump
+		;;
+	profile_set)
+		# kept in UCI, then applied again to every ONU and port template on it (each change re-provisions its ONUs);
+		# an option not given keeps its saved value
+		json_get_var kind kind
+		json_get_var id id
+		json_get_var name name
+		err=
+		def=$(olt_profile_def "$kind" 2>&1) || err=$def
+		case "$id" in ''|*[!0-9]*|0) err="id: a number from 1" ;; esac
+		case "$name" in *[!A-Za-z0-9_.\ -]*) err="name: letters, digits, space, _ . and - only" ;; esac
+		if [ -z "$err" ]; then
+			set -- $def
+			sec=olt.$2_$id type=$1
+			shift 3
+			kv=
+			for opt; do
+				value=
+				json_get_var value "$opt"
+				[ -n "$value" ] || value=$(uci -q get "$sec.$opt") || continue
+				e=$(olt_profile_check "$opt" "$value" 2>&1) || err="$err${err:+; }$e"
+				kv="$kv $opt=$value"
+			done
+		fi
+		json_init
+		if [ -n "$err" ]; then
+			json_add_string error "$err"
+		elif ! olt_uci_keep "$sec" "$type" $kv ${name:+"name=$name"}; then
+			json_add_string error "$kind profile $id not saved in /etc/config/olt"
+		elif err=$(olt_profile_reapply "$kind" "$id" 2>&1); then
+			json_add_boolean ok 1
+		else
+			json_add_string error "$kind profile $id saved, not applied: $err"
+		fi
+		json_dump
+		;;
+	profile_delete)
+		# refused while an ONU or a port uses it; profile 1 is the default and stays
+		json_get_var kind kind
+		json_get_var id id
+		json_init
+		err=
+		def=$(olt_profile_def "$kind" 2>&1) || err=$def
+		case "$id" in
+		''|*[!0-9]*) err="id: a number" ;;
+		1) err="profile 1 is the default: it stays" ;;
+		esac
+		if [ -z "$err" ]; then
+			used=$(olt_profile_users "$kind" "$id" | tr '\n' ' ')
+			[ -z "$used" ] || err="$kind profile $id is used by: $used"
+		fi
+		if [ -n "$err" ]; then
+			json_add_string error "$err"
+		elif set -- $def && olt_uci_drop "olt.$2_$id"; then
+			json_add_boolean ok 1
+		else
+			json_add_string error "$kind profile $id not removed from /etc/config/olt"
+		fi
+		json_dump
+		;;
+	service_ports)
+		# each service port of UCI, and the bridge ports one may name (every bridge port of every PON port's bridge)
+		json_init
+		json_add_array service_ports
+		for sec in $(olt_sections service_port); do
+			json_add_object
+			json_add_int id "${sec#spt_}"
+			for key in name dev mode; do
+				v=$(uci -q get "olt.$sec.$key") && json_add_string "$key" "$v"
+			done
+			for key in vlan svlan; do
+				v=$(uci -q get "olt.$sec.$key") && json_add_int "$key" "$v"
+			done
+			json_close_object
+		done
+		json_close_array
+		json_add_array devs
+		for p in $(olt_ports); do
+			olt_use_port "$p" && br=$(olt_bridge 2>/dev/null) || continue
+			for dev in /sys/class/net/$br/brif/*; do
+				[ "${dev##*/}" = "$OLT_PON_DEV" ] || json_add_string "" "${dev##*/}"
+			done
+		done
+		json_close_array
+		json_dump
+		;;
+	service_port_set)
+		# kept in UCI, then every service port and MAC entry applied again (olt_l2_apply)
+		for key in id name dev vlan mode svlan; do
+			eval "$key="
+			json_get_var "$key" "$key"
+		done
+		json_init
+		err=
+		case "$id" in ''|*[!0-9]*|0) err="id: a number from 1" ;; esac
+		case "$name" in *[!A-Za-z0-9_.\ -]*) err="name: letters, digits, space, _ . and - only" ;; esac
+		[ -n "$err" ] || err=$(olt_service_port_check "$dev" "$vlan" "$mode" "$svlan" 2>&1)
+		if [ -z "$err" ]; then
+			for sec in $(olt_sections service_port); do
+				[ "$sec" != "spt_$id" ] && [ "$(uci -q get "olt.$sec.dev")" = "$dev" ] || continue
+				[ "$(uci -q get "olt.$sec.vlan")" = "$vlan" ] && err="C-VLAN $vlan on $dev is already service port ${sec#spt_}"
+				[ "$mode" = translate ] && [ "$(uci -q get "olt.$sec.mode")" = translate ] &&
+					[ "$(uci -q get "olt.$sec.svlan")" = "$svlan" ] && err="S-VLAN $svlan on $dev is already service port ${sec#spt_}"
+			done
+		fi
+		if [ -n "$err" ]; then
+			json_add_string error "$err"
+		elif ! olt_uci_keep "olt.spt_$id" service_port "dev=$dev" "vlan=$vlan" "mode=$mode" "svlan=$svlan" \
+			${name:+"name=$name"}; then
+			json_add_string error "service port $id not saved in /etc/config/olt"
+		elif err=$(olt_l2_apply 2>&1); then
+			json_add_boolean ok 1
+		else
+			json_add_string error "service port $id saved, not applied: $err"
+		fi
+		json_dump
+		;;
+	service_port_delete)
+		json_get_var id id
+		json_init
+		if [ "$(uci -q get "olt.spt_$id")" != service_port ]; then
+			json_add_string error "no service port '$id'"
+		elif ! olt_uci_drop "olt.spt_$id"; then
+			json_add_string error "service port $id not removed from /etc/config/olt"
+		elif err=$(olt_l2_apply 2>&1); then
+			json_add_boolean ok 1
+		else
+			json_add_string error "service port $id removed, the rest not applied again: $err"
+		fi
+		json_dump
+		;;
+	mac_table)
+		# the port's bridge FDB (bridge fdb show: learnt, static, the bridge's own), then the MAC entries of UCI
+		json_init
+		if br=$(olt_bridge 2>&1); then
+			json_add_string bridge "$br"
+			json_add_array fdb
+			fdb=$(bridge fdb show br "$br") || json_add_string error "bridge fdb show br $br failed"
+			while read -r mac dev name rest; do
+				[ "$dev" = dev ] || continue
+				json_add_object
+				json_add_string mac "$mac"
+				json_add_string dev "$name"
+				case " $rest " in *" vlan "*) v=${rest#*vlan }; json_add_int vlan "${v%% *}" ;; esac
+				case " $rest " in
+				*" permanent "*) json_add_string state permanent ;;
+				*" static "*) json_add_string state static ;;
+				*) json_add_string state learnt ;;
+				esac
+				json_close_object
+			done <<EOF
+$fdb
+EOF
+			json_close_array
+		else
+			json_add_string error "$br"
+		fi
+		json_add_array entries
+		for sec in $(olt_sections mac); do
+			json_add_object
+			for key in mac action dev; do
+				v=$(uci -q get "olt.$sec.$key") && json_add_string "$key" "$v"
+			done
+			v=$(uci -q get "olt.$sec.vlan") && json_add_int vlan "$v"
+			json_close_object
+		done
+		json_close_array
+		json_dump
+		;;
+	mac_set)
+		# static: pinned on a bridge port (optional VLAN); blackhole: dropped on every port; kept in UCI, applied again
+		for key in mac action dev vlan; do
+			eval "$key="
+			json_get_var "$key" "$key"
+		done
+		mac=$(echo "$mac" | tr 'A-F' 'a-f')
+		json_init
+		sec=mac_$(echo "$mac" | tr -d ':')
+		if ! err=$(olt_mac_check "$mac" "$action" "$dev" "$vlan" 2>&1); then
+			json_add_string error "$err"
+		elif [ "$action" = blackhole ] && ! olt_uci_drop "olt.$sec" dev vlan; then
+			json_add_string error "$mac not saved in /etc/config/olt"
+		elif ! olt_uci_keep "olt.$sec" mac "mac=$mac" "action=$action" \
+			$([ "$action" = static ] && echo "dev=$dev" "vlan=${vlan:-0}"); then
+			json_add_string error "$mac not saved in /etc/config/olt"
+		elif err=$(olt_l2_apply 2>&1); then
+			json_add_boolean ok 1
+		else
+			json_add_string error "$mac saved, not applied: $err"
+		fi
+		json_dump
+		;;
+	mac_delete)
+		json_get_var mac mac
+		sec=mac_$(echo "$mac" | tr -d ':' | tr 'A-F' 'a-f')
+		json_init
+		if [ "$(uci -q get "olt.$sec")" != mac ]; then
+			json_add_string error "no MAC entry '$mac'"
+		elif ! olt_uci_drop "olt.$sec"; then
+			json_add_string error "$mac not removed from /etc/config/olt"
+		elif err=$(olt_l2_apply 2>&1); then
+			json_add_boolean ok 1
+		else
+			json_add_string error "$mac removed, the rest not applied again: $err"
+		fi
+		json_dump
+		;;
+	onu_reboot)
+		# an OMCI Reboot of the online ONU; nothing kept: it ranges again and is provisioned once more
+		json_get_var sn sn
+		json_init
+		case "$sn" in
+		''|*[!A-Za-z0-9]*) json_add_string error "sn: letters and digits only" ;;
+		*) if err=$(olt_onu_cmd reboot "$sn" 2>&1); then json_add_boolean ok 1; else json_add_string error "$err"; fi ;;
+		esac
+		json_dump
+		;;
+	onu_activate)
+		# active false: an added ONU held in O7 by Disable_Serial_Number (no service) until active true; kept as UCI
+		# olt.onu_<SN>.disabled for the next boot (/etc/init.d/olt-port)
+		json_get_var sn sn
+		json_get_var active active
+		json_init
+		err=
+		case "$sn" in ''|*[!A-Za-z0-9]*) err="sn: letters and digits only" ;; esac
+		[ -z "$err" ] && ! uci -q get "olt.onu_$sn" >/dev/null && err="add $sn first: its state is kept with it"
+		case "$active" in 0|false) verb=disable ;; *) verb=enable ;; esac
+		if [ -z "$err" ] && err=$(olt_onu_cmd "$verb" "$sn" 2>&1); then
+			if [ "$verb" = disable ]; then
+				olt_uci_keep "olt.onu_$sn" onu disabled=1
+			else
+				olt_uci_drop "olt.onu_$sn" disabled
+			fi && json_add_boolean ok 1 || json_add_string error "$sn ${verb}d, but not saved in /etc/config/olt"
+		else
+			json_add_string error "$err"
+		fi
+		json_dump
+		;;
 	onu_delete)
 		json_get_var sn sn
 		json_init
@@ -318,7 +1004,8 @@ call)
 		*)
 			if err=$(olt_onu_delete "$sn" 2>&1); then
 				if olt_uci_drop "olt.onu_$sn" && olt_file_drop "$OLT_BASELINE" "$sn" &&
-					olt_file_drop "$OLT_BASELINE_RUN" "$sn" && olt_file_drop "$OLT_WIFI_KEYS" "$sn"; then
+					olt_file_drop "$OLT_BASELINE_RUN" "$sn" && olt_file_drop "$OLT_WIFI_KEYS" "$sn" &&
+					olt_file_drop "$OLT_HGU" "$sn"; then
 					json_add_boolean ok 1
 				else
 					json_add_string error "$sn withdrawn, but not removed from /etc/config/olt or /etc/olt"
@@ -358,6 +1045,7 @@ call)
 			onu_fields $line
 			onu_ports "$id"
 			onu_wifi "$id"
+			onu_gems "$id"
 			# the management side's view of this ONU (its TR-069 ACS), when one is declared
 			acs=$(uci -q get olt.acs.view) && json_add_string acs "$acs"
 		else

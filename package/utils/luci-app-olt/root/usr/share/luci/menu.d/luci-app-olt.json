@@ -16,5 +16,32 @@
 			"type": "view",
 			"path": "olt/onus"
 		}
+	},
+	"admin/olt/switch": {
+		"title": "Switch",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "olt/switch"
+		}
+	},
+	"admin/olt/access": {
+		"title": "Management access",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "olt/access"
+		}
+	},
+	"admin/olt/admin": {
+		"title": "Accounts",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "olt/admin"
+		},
+		"depends": {
+			"acl": [ "olt-admin" ]
+		}
 	}
 }

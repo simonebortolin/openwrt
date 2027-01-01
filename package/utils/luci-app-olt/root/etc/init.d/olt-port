@@ -1,18 +1,25 @@
 #!/bin/sh /etc/rc.common
 # SPDX-License-Identifier: GPL-2.0-or-later
-# UCI config pon, each PON port's settings, and every added ONU (config onu), applied at boot and again when interface olt comes up (its bridge port resets)
+# UCI config pon, each PON port's settings, every added ONU (config onu) and the switch (olt_switch.sh), applied at boot and
+# again when interface olt or lan comes up (a bridge port resets)
 START=96
 USE_PROCD=1
 
 . /lib/functions/olt.sh
 
 apply_onu() {
-	local sn vlan err band ssid enabled port
+	local sn vlan err band ssid enabled port disabled id kind
 	config_get sn "$1" sn
 	config_get vlan "$1" vlan 0
 	config_get port "$1" port pon1
 	olt_use_port "$port" || { logger -t olt-port -p daemon.err "$sn: '$port' is not a PON port"; return 0; }
 	err=$(olt_onu_apply "$sn" "$vlan" 2>&1) || logger -t olt-port -p daemon.err "$err"
+	for kind in line service; do
+		config_get id "$1" "${kind}_profile" 1
+		err=$(olt_onu_profile "$kind" "$sn" "$id" 2>&1) || logger -t olt-port -p daemon.err "$err"
+	done
+	config_get_bool disabled "$1" disabled 0
+	[ "$disabled" = 0 ] || err=$(olt_onu_cmd disable "$sn" 2>&1) || logger -t olt-port -p daemon.err "$err"
 	for band in 0 1; do
 		config_get ssid "$1" "wifi${band}_ssid"
 		[ -n "$ssid" ] || continue
@@ -33,6 +40,10 @@ start_service() {
 	done
 	config_load olt
 	config_foreach apply_onu onu
+	err=$(olt_hgu_apply 2>&1) || logger -t olt-port -p daemon.err "routing ONUs: $err"
+	err=$(olt_l2_apply 2>&1) || logger -t olt-port -p daemon.err "service ports, MAC entries: $err"
+	err=$(olt_switch_apply 2>&1) || logger -t olt-port -p daemon.err "switch: $err"
+	err=$(olt_acl_apply 2>&1) || logger -t olt-port -p daemon.err "management ACL: $err"
 }
 
 reload_service() {
@@ -42,4 +53,5 @@ reload_service() {
 service_triggers() {
 	procd_add_reload_trigger olt
 	procd_add_reload_interface_trigger olt
+	procd_add_reload_interface_trigger lan
 }

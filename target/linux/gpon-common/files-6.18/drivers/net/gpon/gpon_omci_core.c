@@ -457,14 +457,16 @@ int omci_onu_input_ex(struct omci_onu *o, const u8 *msg, unsigned int len,
 		break;
 	case OMCI_MT_SYNC_TIME:
 	case OMCI_MT_REBOOT:		/* ACK, do NOT actually reboot */
+		resp[8] = OMCI_RC_OK;
+		break;
 	case OMCI_MT_START_SW_DL:
 	case OMCI_MT_DOWNLOAD_SEC:
 	case OMCI_MT_END_SW_DL:
 	case OMCI_MT_ACTIVATE_SW:
 	case OMCI_MT_COMMIT_SW:
-		/* not performed (no SW image to flash), but must ACK OK so
-		 * the OLT's provisioning FSM completes */
-		resp[8] = OMCI_RC_OK;
+		/* No image is stored: an OK would tell the OLT it is active.
+		 * No OLT sends these while provisioning. */
+		resp[8] = OMCI_RC_NOT_SUPPORTED;
 		break;
 	case OMCI_MT_GET_NEXT:
 		/* mask at msg[8..9], sequence number at msg[10..11] */
@@ -733,4 +735,38 @@ void omci_onu_uni_link_avc_sent(struct omci_onu *o, const u8 *msg)
 	/* a link that moved again since @msg was built still owes its own AVC */
 	if (slot >= 0 && msg[10] == o->uni_oper[slot])
 		o->uni_link_avc &= (u8)~(1u << slot);
+}
+
+int omci_onu_uni_link_report(struct omci_onu *o, const struct omci_uni_link *link, u8 n, bool omcc, u8 *out)
+{
+	u8 i;
+
+	for (i = 0; i < n && i < o->pptp_eth_uni.n; i++)
+		if (link[i].read)
+			omci_uni_link_set(o, i, link[i].up, link[i].mbps, link[i].full);
+	return omcc ? omci_onu_uni_link_avc(o, out) : 0;
+}
+
+u8 omci_uni_link_read(struct omci_uni_link *link, const u8 *port, u8 n, omci_uni_link_get_t get, void *sh)
+{
+	u8 i, unread = 0;
+
+	for (i = 0; i < n && i < OMCI_UNI_MAX; i++) {
+		link[i].read = !get(sh, port[i], &link[i].up, &link[i].mbps, &link[i].full);
+		if (!link[i].read)
+			unread |= (u8)(1u << i);
+	}
+	return unread;
+}
+
+bool omci_uni_link_run(const struct omci_uni_link_ops *ops, void *sh, const u8 *port, u8 n)
+{
+	struct omci_uni_link link[OMCI_UNI_MAX] = { };
+	bool retry = omci_uni_link_read(link, port, n, ops->get, sh);
+	u8 msg[OMCI_LEN], i;
+
+	for (i = 0; i < OMCI_UNI_MAX && ops->next(sh, link, msg); i++)	/* at most one AVC per UNI */
+		if (ops->send(sh, msg))
+			return true;
+	return retry;
 }

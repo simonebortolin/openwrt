@@ -63,6 +63,22 @@
 			no-map;
 			reg = <0x00 0x0ffc0000 0x00 0x40000>;
 		};
+
+		/* Each packet engine's RAM: its address 0 (where stock's boot loader put its image too). */
+		pe0_mem: pe0@3000000 {
+			no-map;
+			reg = <0x00 0x03000000 0x00 0x80000>;
+		};
+
+		pe1_mem: pe1@3100000 {
+			no-map;
+			reg = <0x00 0x03100000 0x00 0x80000>;
+		};
+
+		pe2_mem: pe2@3200000 {
+			no-map;
+			reg = <0x00 0x03200000 0x00 0x80000>;
+		};
 	};
 
 
@@ -181,44 +197,58 @@
 	};
 
 
-	/*
-	 * Hardware watchdog (PER_WDT). Three register windows, all taken from
-	 * this board's own live device tree:
-	 *
-	 *   0  0xf432902c  the 12-register PER_WDT block
-	 *   1  0xf43200c8  GLOBAL_GLOBAL_CONFIG -- the SoC reset enables that
-	 *                  turn an expired counter into an actual reset. Kept
-	 *                  for the binding; the driver updates the word through
-	 *                  the GLB syscon, whose lock it shares with the PCIe glue.
-	 *   2  0xf43203c8  GLOBAL_DDR_RESET_MODE. Declared to keep the binding
-	 *                  faithful to the vendor's; NOT consumed -- this part
-	 *                  resets DDR cold and the register reads 0 on a working
-	 *                  device, so there is nothing for us to set.
-	 *
-	 * delay-reset is in 16 kHz cycles: 134 -> 8.4 ms between the expiry
-	 * event and the reset, matching what the vendor firmware programs.
-	 *
-	 * The expiry INTERRUPT is deliberately not described. It is routed
-	 * through a peripheral interrupt controller this port has no driver
-	 * for, and it is optional in the binding: it only carries a
-	 * notification for boards that want the timeout WITHOUT a reset. With
-	 * reset-on-timeout the hardware restarts the SoC by itself.
-	 */
 	glb: syscon@f4320000 {
 		compatible = "cortina,glb", "syscon";
 		reg = <0x00 0xf4320000 0x00 0x1000>;
 	};
 
-	watchdog@f432902c {
-		compatible = "cortina,wdt";
-		reg = <0x00 0xf432902c 0x00 0x30>,
-		      <0x00 0xf43200c8 0x00 0x04>,
-		      <0x00 0xf43203c8 0x00 0x04>;
-		clocks = <&apb_clk>;
-		reset-on-timeout;
-		delay-reset = <0x86>;	/* 134 */
-		status = "okay";
+	/* Packet engine 0 (RV32), our firmware only. Reset: GLB 0xa0 bits 18 then 20; clock gate: GLB 0xc8 bit 28. */
+	pe0_rproc: remoteproc-pe0@90300000 {
+		compatible = "cortina,pe-rproc";
+		reg = <0x00 0x90300000 0x00 0x14>;	/* the core's ATU: address 0 -> memory-region */
+		memory-region = <&pe0_mem>;
+		firmware-name = "cortina-pe.elf";
+		syscon = <&glb>;
+		reset-bits = <0xa0 18 20>;
+		clock-gate = <0xc8 28>;
 	};
+
+	/* Packet engine 1 (RV32), our firmware only. Reset: GLB 0xa0 bits 19 then 21; clock gate: GLB 0xc8 bit 29. */
+	pe1_rproc: remoteproc-pe1@90300100 {
+		compatible = "cortina,pe-rproc";
+		reg = <0x00 0x90300100 0x00 0x14>;	/* the core's ATU: address 0 -> memory-region */
+		memory-region = <&pe1_mem>;
+		firmware-name = "cortina-pe.elf";
+		syscon = <&glb>;
+		reset-bits = <0xa0 19 21>;
+		clock-gate = <0xc8 29>;
+	};
+
+	/* Packet engine 2 (RV32), our firmware only. Reset: GLB 0xa0 bits 31 then 9; clock gate: GLB 0xc8 bit 1. */
+	pe2_rproc: remoteproc-pe2@90300500 {
+		compatible = "cortina,pe-rproc";
+		reg = <0x00 0x90300500 0x00 0x14>;	/* the core's ATU: address 0 -> memory-region */
+		memory-region = <&pe2_mem>;
+		firmware-name = "cortina-pe.elf";
+		syscon = <&glb>;
+		reset-bits = <0xa0 31 9>;
+		clock-gate = <0xc8 1>;
+	};
+
+	/* the peripheral I2C master (stock /dev/i2c-0: the GN25L95 BOSA at 0x51); its pads are GLB 0x430 bit 16 */
+	i2c0: i2c@f4329170 {
+		compatible = "cortina,ca77xx-i2c";
+		reg = <0x00 0xf4329170 0x00 0x28>;
+		clocks = <&apb_clk>;
+		clock-frequency = <100000>;
+		cortina,glb = <&glb>;
+		cortina,glb-pinmux = <0x430 0x00010000>;
+		#address-cells = <0x01>;
+		#size-cells = <0x00>;
+		status = "disabled";
+	};
+
+#include "rtl9607f-wdt.dtsi"
 
 	/* The SoC temperature sensor; a board sets its calibration `deviation` (millidegrees). */
 	soc_thermal: thermal-sensor@f4320294 {
@@ -292,59 +322,7 @@
 	};
 
 
-	/*
-	 * Cortina NI (network engine) — the RTL9607F Ethernet packet engine.
-	 * 22 register windows read BY POSITIONAL INDEX (null placeholder slots
-	 * keep their position). resets=/pinctrl-0/nvmem-cells are deliberately
-	 * OMITTED for M2: the bootloader already de-asserted/muxed the NI (it
-	 * TFTPs through it), so of_*_get soft-fails and the driver continues.
-	 */
-	ethernet@f4300000 {
-		compatible = "cortina,ni-interface";
-		reg = <0x04 0xf4300000 0x00 0x10000  0x04 0xf4320194 0x00 0x10
-		       0x04 0xf4329128 0x00 0x48     0x00 0xf4500000 0x00 0x2000
-		       0x04 0xf7001000 0x00 0x1000   0x00 0x80000000 0x00 0x2c000
-		       0x00 0x0bc48000 0x00 0x20000  0x01 0x09000000 0x00 0x1628800
-		       0x04 0xf5500000 0x00 0xc000   0x04 0xf4320000 0x00 0x1000
-		       0x04 0xf432d000 0x00 0x20b8   0x04 0xf4600000 0x00 0x100000
-		       0x04 0x00 0x00 0x00           0x04 0xf4330000 0x00 0x10000
-		       0x04 0xd000 0x00 0x00         0x04 0xf4700000 0x00 0x100
-		       0x00 0x90301000 0x00 0x2000   0x04 0x00 0x00 0x00
-		       0x00 0x90300800 0x00 0xb8     0x00 0x90300900 0x00 0x10
-		       0x00 0x90300a00 0x00 0xec     0x00 0x90300b00 0x00 0x3c4>;
-		interrupt-parent = <&gic>;
-		interrupts = <0x00 0x54 0x04>, <0x00 0x55 0x04>, <0x00 0x56 0x04>, <0x00 0x57 0x04>,
-			     <0x00 0x58 0x04>, <0x00 0x59 0x04>, <0x00 0x5a 0x04>, <0x00 0x5b 0x04>,
-			     <0x00 0x4c 0x04>, <0x00 0x4d 0x04>, <0x00 0x4e 0x04>, <0x00 0x4f 0x04>,
-			     <0x00 0x48 0x04>, <0x00 0x49 0x04>, <0x00 0x4a 0x04>, <0x00 0x4b 0x04>;
-		memory-region = <&ddr_cache_buffer>, <&ddr_noncache_buffer>;
-		/* ★★ 2026-07-15: NO dma-coherent - the NE runs FULLY NON-COHERENT on our
-		 * kernel.  The ACE/coherent fabric path does not work here even though it
-		 * does on stock: the CPU-EPP descriptor writeback with the stock coherent
-		 * attr 0x12008060 raised QM_INT_SRC bit30 (axim_cpuepp_resp_error) per frame
-		 * and never reached DRAM, and the DMA-LSO ACE descriptor fetch (usr_pat
-		 * ace_cmd) never completed (TXQ rptr pinned 0).  Every DMA path is therefore
-		 * explicitly non-coherent now: RX ring + RX pool are memremap-WC with the
-		 * non-coherent QM AXI attrs, and the TX rings/buffers rely on the DMA API's
-		 * cache maintenance - which dma-coherent would silently DISABLE (it makes
-		 * dma_alloc_coherent return cached memory and dma_map_single skip the cache
-		 * clean).  (The old build51 note claimed dma-coherent made the coherent
-		 * writeback work; live 0x611c bit30 + poison descriptors disproved that.) */
-
-		ethernet@0 {
-			local-mac-address = [00 00 00 00 00 00];
-		};
-
-		mdio {
-			#address-cells = <0x01>;
-			#size-cells = <0x00>;
-
-			phy1: phy@1 { compatible = "ethernet-phy-ieee802.3-c22"; reg = <0x01>; };
-			phy2: phy@2 { compatible = "ethernet-phy-ieee802.3-c22"; reg = <0x02>; };
-			phy3: phy@3 { compatible = "ethernet-phy-ieee802.3-c22"; reg = <0x03>; };
-			phy4: phy@4 { compatible = "ethernet-phy-ieee802.3-c22"; reg = <0x04>; };
-		};
-	};
+#include "rtl9607f-ni.dtsi"
 
 
 	/*

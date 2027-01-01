@@ -7,9 +7,17 @@
 					"ports",
 					"onus",
 					"onu",
+					"onu_hgu",
 					"alarms",
 					"port",
-					"autofind"
+					"autofind",
+					"profiles",
+						"service_ports",
+						"mac_table",
+						"switch",
+						"uplink_optics",
+						"acl",
+						"onu_upgrade_status"
 				]
 			},
 			"uci": [ "olt" ]
@@ -21,9 +29,25 @@
 					"onu_add",
 					"onu_set",
 					"onu_delete",
-					"onu_wifi_set"
+					"onu_wifi_set",
+					"onu_hgu_set",
+					"onu_reboot",
+					"onu_activate",
+					"profile_set",
+					"profile_delete",
+						"service_port_set",
+						"service_port_delete",
+						"mac_set",
+						"mac_delete",
+						"switch_set",
+						"switch_delete",
+						"mac_flush",
+						"acl_set",
+						"onu_upgrade"
 				]
 			},
+			"cgi-io": [ "upload" ],
+			"file": { "/tmp/olt_onu_image": [ "write" ] },
 			"uci": [ "olt" ]
 		}
 	}

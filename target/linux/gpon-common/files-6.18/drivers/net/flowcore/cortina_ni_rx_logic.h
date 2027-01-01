@@ -9,9 +9,11 @@
 u32 rx_hdri_get(const u32 *w, unsigned int bit, unsigned int width);
 
 /* Pack a MAC into the three L2FE FDB key words (aal __aal_mac_2_fdb_data;
- * vid/scind/dot1p = 0) - the append and the lookup-only path in
- * cortina-ni-rx.c share this so both hash to the same bucket. */
-void cortina_ni_l2fe_fdb_key(const u8 *mac, u32 *d3, u32 *d2, u32 *d1);
+ * vid/dot1p = 0) - the append and the lookup-only path in cortina-ni-rx.c
+ * share this so both hash to the same bucket.  @scind is the key's S/C
+ * indicator (DATA1 bit 6): a per-SoC fact, the lookup misses without it. */
+#define CA_NI_L2FE_FDB_KEY_SCIND	(1u << 6)
+void cortina_ni_l2fe_fdb_key(const u8 *mac, bool scind, u32 *d3, u32 *d2, u32 *d1);
 
 /* THE BACKOFF LADDER for the decoupled LAN bring-up. */
 #define CA_NI_RX_BRINGUP_FAST_TICKS	30u	/* 1/s for the first 30 s */
@@ -40,13 +42,14 @@ enum ca_ni_rx_wan_class cortina_ni_rx_wan_class(u32 lspid);
 u32 cortina_ni_l2fe_fdb_action(u32 ldpid);
 int cortina_ni_l2fe_fdb_cmd_status_idx(u32 cmd_return);
 bool cortina_ni_l2fe_fdb_action_da(u32 action, u32 *ldpid);
+u32 cortina_ni_l2fe_fdb_action_refresh(u32 action);
 
 /* One lport's L2FE profile: every VALUE the per-port bring-up loop writes, derived from the lport
  * number alone. */
 struct ca_ni_lport_profile {
-	u32 ilpb_d4;		/* WAN flag (GEM range) */
+	u32 ilpb_d4;		/* WAN flag: PON (7) and L3 WAN (0x18); CP flag: ports 7 and 8 */
 	u32 ilpb_d3;
-	u32 ilpb_d2;		/* class: MC vs physical-port vs GEM */
+	u32 ilpb_d2;		/* STP mode + tags matched, by class: MC, L3, front/CPU/port 8, rest */
 	u32 ilpb_d1;		/* source-movement policy */
 	u32 ilpb_d0;
 	u32 mmshp_d1;		/* all-but-self isolation bitmap, hi word */

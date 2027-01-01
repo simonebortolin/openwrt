@@ -56,10 +56,13 @@ struct pvo {
 	struct timer_list tick;
 	struct sk_buff_head out;	/* wire frames built under the lock, sent after it */
 	struct gpon_olt_port port;
+	struct gpon_olt_upgrade upgrade;
 	struct gpon_olt_omci *eng;
 	struct { u8 mac[ETH_ALEN]; u8 slot; bool used; u32 seen_ms; } mac[PVO_MACS];
 	u32 lit_ms[GPON_OLT_PON_ONUS];	/* per slot, when its light was last seen; 0 = never (LOSi unarmed) */
 	u64 us_frames, ds_frames, wire_drop;
+	u32 tick_ms;			/* the last tick: LOSi leaves out the time before a late one */
+	u64 tick_late;			/* ticks the host ran too late to observe the wire */
 	bool dark;			/* the downstream laser is off: nothing reaches the ODN */
 };
 
@@ -263,7 +266,7 @@ static netdev_tx_t pvo_pon_xmit(struct sk_buff *skb, struct net_device *dev)
 	for (slot = 0; slot < pvo->port.n_eng; slot++) {
 		if ((owner >= 0 && slot != (unsigned int)owner) || !gpon_olt_port_online(&pvo->port, slot))
 			continue;
-		pvo_put16(gem, gpon_olt_port_gem(&pvo->port, slot));
+		pvo_put16(gem, gpon_olt_port_ds_gem(&pvo->port, slot, skb->data, skb->len));
 		pvo_emit(PV_DS_GEM, gem, 2, skb->data, skb->len);
 	}
 	spin_unlock_bh(&pvo->lock);
@@ -355,7 +358,7 @@ static void pvo_losi(u32 now)
 	unsigned int i;
 
 	for (i = 0; i < GPON_OLT_PON_ONUS; i++)
-		if (pvo->lit_ms[i] && now - pvo->lit_ms[i] > PV_LOSI_MS) {
+		if (pv_losi(now, pvo->lit_ms[i])) {
 			pvo->lit_ms[i] = 0;
 			gpon_olt_pon_los(&pvo->port.pon, gpon_olt_onu_id(i), now);
 		}
@@ -363,8 +366,17 @@ static void pvo_losi(u32 now)
 
 static void pvo_tick(struct timer_list *t)
 {
+	u32 now = pvo_now(), unobserved;
+	unsigned int i;
+
 	spin_lock_bh(&pvo->lock);
-	pvo_losi(pvo_now());
+	unobserved = pv_unobserved_ms(now, &pvo->tick_ms);
+	if (unobserved) {
+		pvo->tick_late++;
+		for (i = 0; i < GPON_OLT_PON_ONUS; i++)
+			pv_light_excuse(now, unobserved, &pvo->lit_ms[i]);
+	}
+	pvo_losi(now);
 	gpon_olt_port_tick(&pvo->port, pvo_now());
 	spin_unlock_bh(&pvo->lock);
 	pvo_flush();
@@ -379,16 +391,13 @@ static int pvo_show(struct seq_file *m, void *v)
 	unsigned int i;
 
 	spin_lock_bh(&pvo->lock);
-	seq_printf(m, "wire %s us %llu ds %llu drop %llu pon0 rx %lu tx %lu\n", wire, pvo->us_frames,
-		   pvo->ds_frames, pvo->wire_drop, pvo->pon->stats.rx_packets, pvo->pon->stats.tx_packets);
+	seq_printf(m, "wire %s us %llu ds %llu drop %llu pon0 rx %lu tx %lu tick_late %llu\n", wire, pvo->us_frames,
+		   pvo->ds_frames, pvo->wire_drop, pvo->pon->stats.rx_packets, pvo->pon->stats.tx_packets,
+		   pvo->tick_late);
 	if (gpon_olt_port_settings_show(&pvo->port, line, sizeof(line)))
 		seq_puts(m, line);
 	for (i = 0; i < pvo->port.n_eng; i++) {
-		if (gpon_olt_port_show(&pvo->port, i, now, line, sizeof(line)))
-			seq_puts(m, line);
-		if (gpon_olt_port_uni_show(&pvo->port, i, line, sizeof(line)))
-			seq_puts(m, line);
-		if (gpon_olt_port_wifi_show(&pvo->port, i, line, sizeof(line)))
+		for (unsigned int next = 0; gpon_olt_port_lines(&pvo->port, i, &next, now, line, sizeof(line));)
 			seq_puts(m, line);
 	}
 	/* the devices behind each ONU, learned from its upstream frames */
@@ -422,6 +431,30 @@ static int pvo_open(struct inode *inode, struct file *f)
 {
 	return single_open(f, pvo_show, NULL);
 }
+
+static int pvo_upgrade_start(void *sh, const u8 sn[8], const u8 *image, u32 len)
+{
+	int rc;
+
+	(void)sh;
+	spin_lock_bh(&pvo->lock);
+	rc = gpon_olt_port_download(&pvo->port, sn, image, len);
+	spin_unlock_bh(&pvo->lock);
+	return rc;
+}
+
+static int pvo_upgrade_onu(void *sh, unsigned int slot, struct gpon_olt_upgrade_onu *onu)
+{
+	int got;
+
+	(void)sh;
+	spin_lock_bh(&pvo->lock);
+	got = gpon_olt_port_download_onu(&pvo->port, slot, onu);
+	spin_unlock_bh(&pvo->lock);
+	return got;
+}
+
+static const struct gpon_olt_upgrade_ops pvo_upgrade_ops = { .start = pvo_upgrade_start, .onu = pvo_upgrade_onu };
 
 static const struct proc_ops pvo_proc_ops = {
 	.proc_open = pvo_open, .proc_read = seq_read, .proc_lseek = seq_lseek, .proc_release = single_release,
@@ -510,6 +543,7 @@ static int __init ponvirt_olt_init(void)
 	}
 	timer_setup(&pvo->tick, pvo_tick, 0);
 	mod_timer(&pvo->tick, jiffies + msecs_to_jiffies(PVO_TICK_MS));
+	gpon_olt_upgrade_add(&pvo->upgrade, &pvo_upgrade_ops, NULL);	/* it says why it failed: the port runs without */
 	pr_info("ponvirt_olt: OLT PON port on %s, %u ONUs, service VLAN %u, data path pon0\n", wire, onus, vlan);
 	return 0;
 

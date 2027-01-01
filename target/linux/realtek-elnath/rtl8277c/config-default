@@ -1,9 +1,38 @@
-# rtl8277c subtarget kernel config overrides: four cores, no radio, and none of the RTL9607F ONU's NE/GPON/PCIe
-# drivers (the OLT's NE is not ported yet).
+# rtl8277c subtarget kernel config overrides: four cores, no radio; the NE (cortina-ni) without the RTL9607F ONU's
+# GPON MAC, flow offload or PCIe.
 CONFIG_NR_CPUS=4
-CONFIG_CMDLINE="console=ttyS0,115200 rootfstype=squashfs ubi.mtd=ubi_device ubi.block=0,ubi_r1 root=/dev/ubiblock0_6"
+# The CPU clock follows the load (schedutil) over stock's operating points.
+CONFIG_COMMON_CLK_CORTINA_CPU=y
+CONFIG_CPUFREQ_DT=y
+CONFIG_CPUFREQ_DT_PLATDEV=y
+CONFIG_CPU_FREQ=y
+# CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE is not set
+CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y
+CONFIG_CPU_FREQ_GOV_ATTR_SET=y
+CONFIG_CPU_FREQ_GOV_PERFORMANCE=y
+CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y
+CONFIG_CPU_FREQ_GOV_USERSPACE=y
+CONFIG_CPU_FREQ_STAT=y
+# CONFIG_CPU_FREQ_GOV_CONSERVATIVE is not set
+# CONFIG_CPU_FREQ_GOV_ONDEMAND is not set
+# CONFIG_CPU_FREQ_GOV_POWERSAVE is not set
+# CONFIG_UCLAMP_TASK is not set
+# The boot loader owns the command line: the stock bootcmd composes the flash bank's (ubi.mtd...), a rig/lab RAM
+# boot sets its own without the flash (rig/olt_uboot.py UBOOT_RAM_BOOT); this default serves only a loader giving none.
+CONFIG_CMDLINE="console=ttyS0,115200"
+CONFIG_CMDLINE_FROM_BOOTLOADER=y
+# CONFIG_CMDLINE_FORCE is not set
 # CONFIG_CORTINA_GPON is not set
-# CONFIG_CORTINA_NI is not set
+CONFIG_CORTINA_NI=y
+# CONFIG_CORTINA_DDR_REFRESH is not set
+CONFIG_CORTINA_THERMAL=y
+CONFIG_THERMAL=y
+CONFIG_THERMAL_DEFAULT_GOV_STEP_WISE=y
+CONFIG_THERMAL_EMERGENCY_POWEROFF_DELAY_MS=0
+CONFIG_THERMAL_GOV_STEP_WISE=y
+CONFIG_THERMAL_OF=y
+CONFIG_CORTINA_NI_RTL8277C=y
+CONFIG_RTL8277C_NODE=y
 # CONFIG_CORTINA_NI_FLOWOFFLOAD is not set
 # CONFIG_GPON_FLOW_DIAG is not set
 # CONFIG_GPON_GEM_DIAG is not set
@@ -19,3 +48,36 @@ CONFIG_CMDLINE="console=ttyS0,115200 rootfstype=squashfs ubi.mtd=ubi_device ubi.
 # CONFIG_PON_VIRT is not set
 # CONFIG_VIRTIO_BLK is not set
 # CONFIG_VIRTIO_DEBUG is not set
+# The USB-A host (DWC3 + its PHYs) with mass storage, as stock mounts a USB stick; its lamp follows the port.
+CONFIG_USB_SUPPORT=y
+CONFIG_USB=y
+CONFIG_USB_COMMON=y
+CONFIG_USB_XHCI_HCD=y
+CONFIG_USB_XHCI_PLATFORM=y
+CONFIG_USB_DWC3=y
+CONFIG_USB_DWC3_HOST=y
+# CONFIG_USB_DWC3_GADGET is not set
+# CONFIG_USB_DWC3_DUAL_ROLE is not set
+CONFIG_GENERIC_PHY=y
+CONFIG_PHY_RTL8277C_USB=y
+CONFIG_USB_LEDS_TRIGGER_USBPORT=y
+CONFIG_USB_STORAGE=y
+CONFIG_SCSI=y
+CONFIG_BLK_DEV_SD=y
+CONFIG_VFAT_FS=y
+CONFIG_FAT_DEFAULT_CODEPAGE=437
+CONFIG_FAT_DEFAULT_IOCHARSET="iso8859-1"
+CONFIG_NLS=y
+CONFIG_NLS_CODEPAGE_437=y
+CONFIG_NLS_ISO8859_1=y
+CONFIG_NLS_UTF8=y
+# The peripheral I2C master as /dev/i2c-0, the SFP+ cage's EEPROM/DDM read from user space as stock does.
+CONFIG_I2C=y
+CONFIG_I2C_CHARDEV=y
+CONFIG_I2C_CORTINA_BIW=y
+CONFIG_MDIO_I2C=y
+CONFIG_PHYLINK=y
+CONFIG_SFP=y
+CONFIG_HWMON=y
+# the kernel stops feeding the watchdog armed at probe if userspace has not opened it by then
+CONFIG_WATCHDOG_OPEN_TIMEOUT=180

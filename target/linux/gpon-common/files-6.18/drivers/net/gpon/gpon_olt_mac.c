@@ -113,13 +113,9 @@ static const struct gpon_olt_port_ops MAC_PORT = {
 	.ds_omci = link_ds_omci, .event = link_event, .unsupported = link_unsupported,
 };
 
-/* G.984.3: a Serial_Number_ONU from an assigned ONU-ID is that ONU's answer to its ranging grant. */
 static void link_us_ploam(struct gpon_olt_mac_link *l, const u8 *m, u32 rtd, u32 now)
 {
-	if (m[1] == GPON_OLT_US_SN && m[0] != GPON_ONU_ID_BROADCAST)
-		gpon_olt_port_ranging_burst(&l->port, m[0], rtd, now);
-	else
-		gpon_olt_port_us_ploam(&l->port, m, GPON_OLT_PLOAM_US_LEN, now);
+	gpon_olt_pon_us_burst(&l->port.pon, m, rtd, now);
 	l->us_ploam++;
 }
 
@@ -209,11 +205,7 @@ static int mac_show(struct seq_file *m, void *v)
 		if (gpon_olt_port_settings_show(&l->port, line, sizeof(line)))
 			seq_puts(m, line);
 		for (k = 0; k < l->port.n_eng; k++) {
-			if (gpon_olt_port_show(&l->port, k, now, line, sizeof(line)))
-				seq_puts(m, line);
-			if (gpon_olt_port_uni_show(&l->port, k, line, sizeof(line)))
-				seq_puts(m, line);
-			if (gpon_olt_port_wifi_show(&l->port, k, line, sizeof(line)))
+			for (unsigned int next = 0; gpon_olt_port_lines(&l->port, k, &next, now, line, sizeof(line));)
 				seq_puts(m, line);
 		}
 		seq_printf(m, "link %u ploam ds %llu busy %llu drop %llu us %llu ", i, l->ds_ploam, l->ploam_busy,
@@ -261,6 +253,35 @@ static const struct proc_ops mac_proc_ops = {
 	.proc_write = mac_write,
 };
 
+static int mac_upgrade_start(void *sh, const u8 sn[8], const u8 *image, u32 len)
+{
+	struct gpon_olt_mac *mac = sh;
+	unsigned int i;
+	int rc = -ENOENT;
+
+	spin_lock_bh(&mac->lock);
+	for (i = 0; mac->running && i < mac->n_links && rc == -ENOENT; i++)
+		rc = gpon_olt_port_download(&mac->links[i].port, sn, image, len);
+	spin_unlock_bh(&mac->lock);
+	return rc;
+}
+
+static int mac_upgrade_onu(void *sh, unsigned int slot, struct gpon_olt_upgrade_onu *onu)
+{
+	struct gpon_olt_mac *mac = sh;
+	unsigned int per_link = mac->links[0].port.n_eng;
+	int got;
+
+	if (slot / per_link >= mac->n_links)
+		return -1;
+	spin_lock_bh(&mac->lock);
+	got = gpon_olt_port_download_onu(&mac->links[slot / per_link].port, slot % per_link, onu);
+	spin_unlock_bh(&mac->lock);
+	return got;
+}
+
+static const struct gpon_olt_upgrade_ops mac_upgrade_ops = { .start = mac_upgrade_start, .onu = mac_upgrade_onu };
+
 int gpon_olt_mac_start(struct gpon_olt_mac *mac, struct device *dev, const char *name,
 		       const struct gpon_olt_mac_ops *ops, void *chip, unsigned int n_links, unsigned int n_onus,
 		       const struct gpon_olt_profile *tmpl)
@@ -299,6 +320,7 @@ int gpon_olt_mac_start(struct gpon_olt_mac *mac, struct device *dev, const char 
 	timer_setup(&mac->tick, mac_tick, 0);
 	mac->running = true;
 	mod_timer(&mac->tick, jiffies + msecs_to_jiffies(GPON_OLT_MAC_TICK_MS));
+	gpon_olt_upgrade_add(&mac->upgrade, &mac_upgrade_ops, mac);	/* it says why it failed: the PON runs without */
 	return 0;
 }
 
@@ -310,4 +332,5 @@ void gpon_olt_mac_stop(struct gpon_olt_mac *mac)
 	timer_shutdown_sync(&mac->tick);
 	remove_proc_entry(mac->name, NULL);
 	mac->ops->stop(mac->chip);
+	gpon_olt_upgrade_del(&mac->upgrade);
 }

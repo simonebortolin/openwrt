@@ -6,7 +6,11 @@
 #include <linux/kernel.h>
 #include "cortina_ni_flowoffload_logic.h"	/* hoisted logic */
 #include "cortina_vlan_install.h"	/* the DMA-AFT VLAN word layout, once */
+#include "cortina_ni_rx_logic.h"	/* the L2 FDB entry codec */
 #include <linux/module.h>
+#include <linux/netdevice.h>
+#include <linux/notifier.h>
+#include <linux/rcupdate.h>
 #include <linux/bitfield.h>
 #include <linux/bitops.h>
 #include <linux/bitrev.h>
@@ -37,6 +41,7 @@
 #include "cortina-ni.h"
 #include "cortina-l3fe.h"
 #include "cortina-l3fe-regs.h"	/* the L3FE registers more than one file needs */
+#include "cortina-l3fe-tunnel.h"
 
 /* L3FE main-hash ("HS") engine registers, offsets from the NE ...
  * dev/MEASURED-cortina-ni-flowoffload.c.md sec 132. */
@@ -109,8 +114,17 @@
 #define CN_TE_PM_BYTE_FIELD		0	/* total bytes, measured */
 #define CN_TE_POL_FLOW_GRP_CTRL(g)	(0x9118 + 4 * (g))	/* 32 policers each */
 #define  CN_TE_POL_GRP_NO_POLICING	0x500	/* type 0, ipg 20: the reset value */
+/* Stock's default-action policer (pol 192) group: flow_default_action_init's
+ * policer_mode_set(192, 1) sets the group type to 2 (stock reads 0x502). */
+#define CN_TE_POL_DEFAULT_ACTION_ID	192
+#define CN_TE_POL_DEFAULT_ACTION_GRP	(CN_TE_POL_DEFAULT_ACTION_ID / 32)
+#define  CN_TE_POL_GRP_DEFAULT_ACTION	0x502
+/* Group 7: stock's type-3 shared-meter pool base (pol 0xe2..0xff); stock
+ * reads it 0x502 too (2026-12-19 capture, meta.words[105]). */
+#define CN_TE_POL_TYPE3_POOL_GRP	7
 #define CN_FLOW_MIB_FIRST		32	/* pol_id 0..31 stay the meter band */
-#define CN_FLOW_MIBS			(256 - CN_FLOW_MIB_FIRST)
+/* stock never gives a flow pol >= 192: groups 6/7 are not the counter band */
+#define CN_FLOW_MIBS			(CN_TE_POL_DEFAULT_ACTION_ID - CN_FLOW_MIB_FIRST)
 
 /*
  * Action FIB, "normal" mode = action groups 18 + 20 (a_mask 0x140000),
@@ -274,9 +288,8 @@ struct cn_l3e {
 	 * field must move the SWO CRC under the 5-tuple mask */
 	u32		hdri_live_pass;
 	u32		hdri_live_fail;
-	/* router (LAN) MAC for the my-MAC FIELD-CAM commit; WAN = base+1 */
-	u8		router_mac[ETH_ALEN];
-	bool		router_mac_valid;
+	/* the MACs the L3 CAM rows and the static FDB entries hold now */
+	struct l3fe_router_macs macs;
 	/* LIVE PON data-path identity, reported by the GPON driver at data-GEM
 	 * install (cortina_ni_gpon_data_path_set): the US hit-action egresses
 	 * WAN-ward via mcgid=data_gem (mc=1) + t2_ctrl=data_tcont.  0 gem = no
@@ -552,6 +565,7 @@ struct cn_flow_priv {
 						 * THIS flow - the per-flow leg of
 						 * the us_hits/ds_hits witness */
 	bool			ds;		/* the DS (WAN->LAN) reply leg */
+	u8			ds_nexthop[ETH_ALEN];	/* DS leg: the LAN client */
 	bool			pppoe;		/* the action carries the PPPoE push
 						 * - feeds the pppoe_* ledger */
 	unsigned long		installed_at;	/* for the PPPoE flap witness: an
@@ -563,6 +577,7 @@ struct cn_flow_priv {
 	struct cn_aft_ref	aft;		/* the hardware WAN VLAN edit this
 						 * flow uses, if any */
 	u16			mib;		/* TE_PM pol_id + 1, 0 = none */
+	u8			tun;		/* 4in6 tunnel slot + 1, 0 = native */
 	u32			mib_packets;	/* counter at the last read */
 	u64			mib_bytes;
 };
@@ -757,7 +772,7 @@ MODULE_PARM_DESC(hw_ds_probe,
 static bool hw_ds_deepq;
 module_param(hw_ds_deepq, bool, 0644);
 MODULE_PARM_DESC(hw_ds_deepq,
-	"DS action deepq/dbuf bit: 0 = ARB identity row -> the physical LAN port (default, the fix), 1 = the vendor's unconditional deepq -> PPORT_QM on our current ARB map (needs PDPID_MAP[0x40..0x46] reprogrammed first)");
+	"DS action deepq/dbuf bit: 0 = ARB identity row (default), 1 = stock's, through the queue manager's row; same rate and loss either way");
 
 /* CPU_0 LDPID = the L3FE punt destination, i.e. the mcgid the always-on CLS
  * rows and the HS_DEF miss action already carry (tier-1 golden CLS FIB
@@ -890,6 +905,7 @@ static atomic_t cn_ds_last_ldpid = ATOMIC_INIT(-1);
  * (defined here rather than beside the flow table below because the PON
  * data-path teardown above the flow table needs it - GAP-3). */
 static DEFINE_MUTEX(cn_flow_offload_mutex);
+static struct net_device *cn_router_wan;	/* gpon0; under cn_flow_offload_mutex */
 
 /* Flush every installed nf_flow_table flow (defined after the flow table
  * below); used on a PPPoE sid change - see BUG-B. */
@@ -912,18 +928,6 @@ void cortina_ni_gpon_ds_route_set(bool into_l3fe)
 	cn_ds_pdc_into_l3fe = into_l3fe ? 1 : 0;
 }
 EXPORT_SYMBOL_GPL(cortina_ni_gpon_ds_route_set);
-
-/* Refresh the backend's router-MAC shadow when the netdev MAC ...
- * dev/MEASURED-cortina-ni-flowoffload.c.md sec 35. */
-void cortina_ni_flowoffload_router_mac_set(const u8 *mac)
-{
-	struct cn_l3e *l3e = cn_l3e;
-
-	if (!l3e || !mac)
-		return;
-	ether_addr_copy(l3e->router_mac, mac);
-	l3e->router_mac_valid = true;
-}
 
 /* The GPON driver reports the LIVE data-path identity (data ...
  * dev/MEASURED-cortina-ni-flowoffload.c.md sec 36. */
@@ -971,6 +975,7 @@ EXPORT_SYMBOL_GPL(cortina_ni_gpon_data_path_set);
  * MAC - the ONU's WAN MAC - so they share one an_sel; the only difference is
  * whether the PPPoE ADD is armed. */
 #define CN_L3E_WAN_AN_SEL		CN_L3E_IPOE_AN_SEL
+static_assert(CN_TUN_AN_SEL == CN_L3E_WAN_AN_SEL);
 #define CN_L3E_MACDA_GW_IDX		0
 
 /* DS (WAN->LAN) egress SMAC: the mirror of the US entry ...
@@ -1158,9 +1163,7 @@ static void cn_l3e_set_ds_wan_vlan(struct cn_l3e_act *act, bool tagged)
  *           the physical NI port the client's MAC was learned on.
  *   deepq   US: set for T-CONT <= 7 - the PON US deep-buffer/QM path.
  *           DS: 0.  A LAN NI port egresses directly; the deep-queue rows of the
- *           ARB map (index bit6 dbuf=1) resolve to the QM, not to the port, so a
- *           deep-queued LAN egress would leave the wire path.  See the deepq
- *           note at its assignment for the ARB coupling and the open fork.
+ *           ARB map (index bit6 dbuf=1) resolve to the QM, as on stock.
  *   t2_ctrl US: the T-CONT selector - under PE gemid_map=1 the PE derives
  *           hdr_a.ldpid = PE_CFG.ldpid_base + t2_ctrl for a PON egress.
  *           DS: 0 = no offset; the LAN destination is carried by mcgid alone.
@@ -1247,30 +1250,8 @@ static void cn_l3e_set_ds_egress(struct cn_l3e_act *act, u32 lan_ldpid)
 	act->permit = 1;
 	act->dpid_pri = 1;		/* let the L3FE's port decision win over
 					 * the downstream lookup */
-	/*
-	 * ★★ deepq - DEFAULT 0 FOR A LAN-PORT EGRESS.  This was 1, which contradicted
-	 * this driver's own GROUP_18 layout note and, more to the point, contradicted
-	 * our own ARB map: cortina_ni_arb_lan_map_init() programs, for every LAN ldpid
-	 * 0..6,
-	 *     [my_mac<<7 |         ldpid] -> pdpid = ldpid  (identity = the RJ45)
-	 *     [my_mac<<7 | BIT(6) | ldpid] -> pdpid = CA_NI_PPORT_QM (0x08)
-	 * and the action's deepq IS the dbuf bit that selects between those two rows
-	 * (tier-2: aal_port_arb_ldpid_pdpid_map_set composes the index as
-	 * {arg1<<7 | dbuf<<6 | ldpid[5:0]}).  So deepq=1 on an action whose mcgid is a
-	 * physical LAN port resolved to the QUEUE MANAGER instead of the port: the
-	 * entry HITS, the frame is "forwarded", and it leaves the wire path - a
-	 * textbook stage-C failure that no hit counter can see.
-	 *
-	 * ★ There is a genuine fork here, and it is NOT settled offline: the vendor
-	 * sets deepq=1 unconditionally on EVERY flow type including Ethernet egress
-	 * (tier-2) and stock's LAN egress demonstrably works, which can only mean
-	 * stock's own PDPID_MAP[dbuf=1 | 0..6] does NOT point at the QM - and we have
-	 * never read those rows from stock.  The ONE stock read that decides it is
-	 * PDPID_MAP[0x00..0x06] and [0x40..0x46] via caregt on a stock boot; both
-	 * candidate fixes and their cost are in
-	 * dev/MEASURED-x400axf-pppoe-and-ds-leg-hw-offload-2026-08-03.md.  hw_ds_deepq
-	 * exists so they can be A/B'd in a single boot.
-	 */
+	/* Stock sets deepq on every flow and its PDPID_MAP[0x40..0x46] reads 8 = the queue manager, as ours does. Both values
+	 * carry 941 Mbit/s with no loss once EQ14 and stock's queue thresholds are in (live A/B 2026-12-24). */
 	act->deepq = hw_ds_deepq ? 1 : 0;
 	/* ★ gemMapMode = 0. These four bits (pop_l3_vld, ...
 	 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 57. */
@@ -1326,6 +1307,149 @@ static void cn_l3e_ds_probe_apply(struct cn_l3e_act *act)
 }
 
 
+/* One command on @mac's L2FE FDB entry -> 0, the negative timeout of a stuck engine, or -EIO when it refuses (the
+ * statuses stock's __aal_fdb_entry_add_del takes as done). */
+static int cn_fdb_cmd(struct cn_l3e *l3e, const u8 *mac, u32 action, u32 op)
+{
+	void __iomem *base = l3e->ne_base;
+	u32 d3, d2, d1, acc, status;
+	int ret;
+
+	cortina_ni_l2fe_fdb_key(mac, l3e->ni->fdb_key_scind, &d3, &d2, &d1);
+	writel(0, base + CA_NI_L2FE_FDB_CMD_RETURN);
+	writel(d3, base + CA_NI_L2FE_FDB_DATA3);
+	writel(d2, base + CA_NI_L2FE_FDB_DATA2);
+	writel(d1, base + CA_NI_L2FE_FDB_DATA1);
+	writel(action, base + CA_NI_L2FE_FDB_DATA0);
+	ret = ca_ni_access_go(base + CA_NI_L2FE_FDB_ACCESS, CA_NI_L2FE_FDB_GO | op, &acc);
+	if (ret)
+		return ret;
+	status = readl(base + CA_NI_L2FE_FDB_CMD_RETURN) & 0xf;
+	return status == CA_NI_L2FE_FDB_STATUS_ADDED || status == CA_NI_L2FE_FDB_STATUS_HIT ? 0 : -EIO;
+}
+
+/* The router MACs now. Caller holds cn_flow_offload_mutex (or is the single-threaded probe). */
+static void cn_router_macs_read(struct cn_l3e *l3e, struct l3fe_router_macs *macs)
+{
+	struct net_device *eth = l3e->ni->tx->netdev, *upper;
+
+	rcu_read_lock();
+	upper = netdev_master_upper_dev_get_rcu(eth);
+	l3fe_router_macs_pick(macs, eth->dev_addr,
+			      upper && netif_is_bridge_master(upper) ? upper->dev_addr : NULL,
+			      cn_router_wan ? cn_router_wan->dev_addr : NULL);
+	rcu_read_unlock();
+}
+
+static void cn_router_fdb_add(struct cn_l3e *l3e, const u8 *mac, u32 ldpid)
+{
+	bool scind = l3e->ni->fdb_key_scind;
+	u32 at;
+
+	if (is_zero_ether_addr(mac))
+		return;
+	/* an append rewrites an older entry of the same MAC, but a port change by it was never measured: read it back */
+	if (cortina_ni_l2fe_fdb_add_idx(l3e->ne_base, mac, scind, ldpid) < 0 ||
+	    cortina_ni_l2fe_fdb_lookup_idx(l3e->ne_base, mac, scind, &at) < 0 || at != ldpid)
+		dev_warn(l3e->dev, "l3fe: router MAC %pM not in the FDB on ldpid 0x%02x\n", mac, ldpid);
+}
+
+static void cn_router_fdb_del(struct cn_l3e *l3e, const u8 *mac, u32 ldpid)
+{
+	if (!is_zero_ether_addr(mac) &&
+	    cn_fdb_cmd(l3e, mac, cortina_ni_l2fe_fdb_action(ldpid), CA_NI_L2FE_FDB_OP_DELETE))
+		dev_warn(l3e->dev, "l3fe: old router MAC %pM not removed from the FDB\n", mac);
+}
+
+/* l3e->macs into the L3 CAM and the FDB. */
+static int cn_router_macs_write(struct cn_l3e *l3e)
+{
+	int ret = cortina_l3fe_intf_add(l3e->ne_base, &l3e->macs);
+
+	if (ret)
+		dev_err(l3e->dev, "l3fe: router MAC CAM write failed (%d)\n", ret);
+	cn_router_fdb_add(l3e, l3e->macs.lan, CA_NI_RX_L3LAN_LDPID);
+	cn_router_fdb_add(l3e, l3e->macs.wan, CA_NI_RX_L3WAN_LDPID);
+	return ret;
+}
+
+int cortina_ni_router_macs_apply(void)
+{
+	int ret = -ENODEV;
+
+	mutex_lock(&cn_flow_offload_mutex);
+	if (cortina_ni_hw_l3_fwd_active())
+		ret = cn_router_macs_write(cn_l3e);
+	mutex_unlock(&cn_flow_offload_mutex);
+	return ret;
+}
+
+/* Re-key when a router MAC changed: the old entries go, both, before the new ones (they may swap).
+ * Caller holds cn_flow_offload_mutex. */
+static void cn_router_macs_update(void)
+{
+	struct cn_l3e *l3e = cn_l3e;
+	struct l3fe_router_macs macs;
+
+	if (!cortina_ni_hw_l3_fwd_active())
+		return;
+	cn_router_macs_read(l3e, &macs);
+	if (!memcmp(&macs, &l3e->macs, sizeof(macs)))
+		return;
+	cn_router_fdb_del(l3e, l3e->macs.lan, CA_NI_RX_L3LAN_LDPID);
+	cn_router_fdb_del(l3e, l3e->macs.wan, CA_NI_RX_L3WAN_LDPID);
+	l3e->macs = macs;
+	if (!cn_router_macs_write(l3e))
+		dev_info(l3e->dev, "l3fe: router MACs LAN %pM WAN %pM\n", macs.lan, macs.wan);
+}
+
+void cortina_ni_router_wan_set(struct net_device *ndev)
+{
+	mutex_lock(&cn_flow_offload_mutex);
+	cn_router_wan = ndev;
+	cn_router_macs_update();
+	mutex_unlock(&cn_flow_offload_mutex);
+}
+
+/* eth0, its bridge or gpon0 changed MAC, or eth0 joined or left a bridge */
+static int cn_router_macs_event(struct notifier_block *nb, unsigned long event, void *ptr)
+{
+	if (event == NETDEV_CHANGEADDR || event == NETDEV_CHANGEUPPER) {
+		mutex_lock(&cn_flow_offload_mutex);
+		cn_router_macs_update();
+		mutex_unlock(&cn_flow_offload_mutex);
+	}
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block cn_router_macs_nb = { .notifier_call = cn_router_macs_event };
+
+/* A DS hit sends the frame to its client's learned FDB entry without refreshing it: a client silent for the
+ * ageing time lost the whole flow (stock's fc_mgr keeps the entry static). */
+static void cn_l3e_ds_nexthop_refresh(struct cn_l3e *l3e, const u8 *mac)
+{
+	u32 action, refreshed;
+
+	if (cortina_ni_l2fe_fdb_lookup_idx(l3e->ne_base, mac, l3e->ni->fdb_key_scind, NULL) < 0)
+		return;		/* gone: the client's next frame learns it again */
+	action = readl(l3e->ne_base + CA_NI_L2FE_FDB_DATA0);
+	refreshed = cortina_ni_l2fe_fdb_action_refresh(action);
+	if (refreshed != action && cn_fdb_cmd(l3e, mac, refreshed, CA_NI_L2FE_FDB_OP_APPEND))
+		pr_warn_ratelimited("cortina-l3fe: FDB refresh of %pM failed\n", mac);
+}
+
+/* A re-armed entry seen by either reader of the ages (the sweep, /proc): the read consumes the re-arm. */
+static void cn_l3e_hit(struct cn_l3e *l3e, struct cn_flow_priv *e)
+{
+	e->last_hit = jiffies;
+	e->hits++;
+	atomic_inc(e->ds ? &cn_l3e_ds_hits : &cn_l3e_us_hits);
+	if (e->pppoe)
+		atomic_inc(e->ds ? &cn_pppoe_ds_hits : &cn_pppoe_us_hits);
+	if (e->ds)
+		cn_l3e_ds_nexthop_refresh(l3e, e->ds_nexthop);
+}
+
 /* Liveness sweep: every CN_L3E_SWEEP_MS walk ONLY the ...
  * dev/MEASURED-cortina-ni-flowoffload.c.md sec 61. */
 #define CN_L3E_SWEEP_MS		5000
@@ -1368,12 +1492,7 @@ static void cn_l3e_sweep_work(struct work_struct *work)
 				atomic_inc(&cn_l3e_hits_unattr);
 				continue;
 			}
-			e->last_hit = jiffies;
-			e->hits++;
-			atomic_inc(e->ds ? &cn_l3e_ds_hits : &cn_l3e_us_hits);
-			if (e->pppoe)
-				atomic_inc(e->ds ? &cn_pppoe_ds_hits :
-						   &cn_pppoe_us_hits);
+			cn_l3e_hit(l3e, e);
 		}
 		if (!(bucket & 0x3f))
 			cond_resched();
@@ -1398,6 +1517,9 @@ static atomic_t cn_flow_refused_full = ATOMIC_INIT(0);
 static atomic_t cn_flow_refused_dup = ATOMIC_INIT(0);
 static atomic_t cn_flow_refused_err = ATOMIC_INIT(0);
 static atomic_t cn_flow_refused_last = ATOMIC_INIT(0);
+/* The __LINE__ of the last -EOPNOTSUPP refusal's return (which branch
+ * refused); written and read under cn_flow_offload_mutex like the ledger. */
+static int cn_flow_refused_last_line;
 
 static void cn_flow_refused_account(int err)
 {
@@ -2050,6 +2172,19 @@ static int cn_flow_counters(void *sh, u32 idx, void *priv, u64 *bytes,
 	return 0;
 }
 
+/* The tunnel is an L3 interface of its own: the leg that leaves by it gets the outer header (an inner packet over
+ * the tunnel MTU goes to the CPU), the leg that came in by it was already popped. */
+static void cn_l3e_set_tunnel(struct cn_l3e_act *act, int slot, bool ds_leg)
+{
+	if (ds_leg) {
+		act->igr_l3_if_idx = CN_TUN_FLOW_IF(slot);
+		return;
+	}
+	act->egr_l3_if_idx = CN_TUN_FLOW_IF(slot);
+	act->ip_mtu_enc_vld = 1;
+	act->ip_mtu_enc = slot;
+}
+
 /* The ENGINE half of a TC flow install. The LIFECYCLE half -- ...
  * dev/MEASURED-cortina-ni-flowoffload.c.md sec 78. */
 static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
@@ -2078,8 +2213,10 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 	u8 gw_dmac[6];			/* next-hop MAC; may be REPLACED below */
 	bool got_dmac_lo = a->dmac_valid, got_dmac_hi = a->dmac_valid;
 
-	if (!cn_l3e || !cn_l3e_install_ok)
+	if (!cn_l3e || !cn_l3e_install_ok) {
+		cn_flow_refused_last_line = __LINE__;
 		return -EOPNOTSUPP;
+	}
 
 	/* ★ THE 5-TUPLE AND THE ACTION COME DECIDED ...
 	 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 79. */
@@ -2114,8 +2251,10 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 						     ctx->idev, k->ip_da,
 						     &vlan_pppoe, &vlan_wan_sid);
 	}
-	if (vlan_wan)
+	if (vlan_wan) {
+		cn_flow_refused_last_line = __LINE__;
 		return -EOPNOTSUPP;
+	}
 	if (ds_leg) {
 		/* The DS egress is an NI port picked by its FDB ldpid; a WiFi
 		 * station's MAC can sit in that FDB too, and the flow then leaves
@@ -2124,10 +2263,12 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		    odev->netdev_ops->ndo_setup_tc != cortina_ni_setup_tc) {
 			cn_rep_dbg("refuse: DS leg egress %s is not an NI port (keeps SW path)\n",
 				   odev ? netdev_name(odev) : "none");
+			cn_flow_refused_last_line = __LINE__;
 			return -EOPNOTSUPP;
 		}
 		if (!hw_ds_offload) {
 			cn_rep_dbg("refuse: DS/reply leg, hw_ds_offload=0 (keeps the CPU punt path)\n");
+			cn_flow_refused_last_line = __LINE__;
 			return -EOPNOTSUPP;
 		}
 		/* lazy one-time arm, so flipping the param at runtime cannot
@@ -2135,6 +2276,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		if (cn_l3e_arm_ds(cn_l3e)) {
 			hw_ds_offload = false;
 			pr_warn("cortina-l3fe: DS leg arm FAILED - hw_ds_offload forced OFF (US offload unaffected)\n");
+			cn_flow_refused_last_line = __LINE__;
 			return -EOPNOTSUPP;
 		}
 	}
@@ -2180,6 +2322,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 			cn_rep_dbg("refuse: %s leg - the rule says sid=%#x, the WAN chain says sid=%#x (vid %u)\n",
 				   ds_leg ? "DS" : "US", pppoe_sid,
 				   vlan_wan_sid, vlan_wan_vid);
+			cn_flow_refused_last_line = __LINE__;
 			return -EOPNOTSUPP;
 		}
 		/* The US leg's encap is driven by pppoe_sid a few lines below ...
@@ -2208,15 +2351,18 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		atomic_inc(ds_leg ? &cn_pppoe_ds_refused : &cn_pppoe_us_refused);
 		cn_rep_dbg("refuse: PPPoE-WAN flow on the %s leg (hw_pppoe=0; stays on the SW fastpath; sid=%#x)\n",
 			   ds_leg ? "DS" : "US", pppoe_sid);
+		cn_flow_refused_last_line = __LINE__;
 		return -EOPNOTSUPP;
 	case CN_PPPOE_LEG_NO_PUSH:
 		atomic_inc(&cn_pppoe_us_refused);
 		cn_rep_dbg("refuse: session %#x armed but this US rule has no PPPOE_PUSH - cannot express it\n",
 			   READ_ONCE(cn_l3e->data_pppoe_session));
+		cn_flow_refused_last_line = __LINE__;
 		return -EOPNOTSUPP;
 	case CN_PPPOE_LEG_UNEXPECTED_PUSH:
 		cn_rep_dbg("refuse: unexpected PPPoE push on the DS leg (sid=%#x)\n",
 			   pppoe_sid);
+		cn_flow_refused_last_line = __LINE__;
 		return -EOPNOTSUPP;
 	}
 
@@ -2227,6 +2373,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		if (err) {
 			cn_rep_dbg("refuse: no PON data path armed (set_us_egress %d)\n",
 				   err);
+			cn_flow_refused_last_line = __LINE__;
 			return -EOPNOTSUPP;
 		}
 		/* ★ The WAN's 802.1Q tag goes ON THIS ACTION - see ...
@@ -2235,6 +2382,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		if (err) {
 			cn_rep_dbg("refuse: WAN VLAN %u not programmable into the action (%d)\n",
 				   vlan_wan_vid, err);
+			cn_flow_refused_last_line = __LINE__;
 			return -EOPNOTSUPP;
 		}
 	}
@@ -2249,6 +2397,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 	 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 90. */
 	if (!got_dmac_lo || !got_dmac_hi) {
 		cn_rep_dbg("refuse: no ETH-mangle next-hop DMAC (keeps SW path)\n");
+		cn_flow_refused_last_line = __LINE__;
 		return -EOPNOTSUPP;
 	}
 	/* ★ SUSPECTED (kernel source read, ONE tier - so it is GATED, ...
@@ -2271,14 +2420,17 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 	if (!is_valid_ether_addr(gw_dmac)) {
 		cn_rep_dbg("refuse: %s leg next-hop DMAC %pM is not unicast (keeps SW path)\n",
 			   ds_leg ? "DS" : "US", gw_dmac);
+		cn_flow_refused_last_line = __LINE__;
 		return -EOPNOTSUPP;
 	}
 	if (!ds_leg) {
 		int lut = cortina_ni_l2fe_fdb_add_idx(cn_l3e->ne_base, gw_dmac,
+						      cn_l3e->ni->fdb_key_scind,
 						      CA_NI_RX_L3WAN_LDPID);
 
 		if (lut < 0) {
 			cn_rep_dbg("refuse: L2-FDB next-hop add failed (keeps SW path)\n");
+			cn_flow_refused_last_line = __LINE__;
 			return -EOPNOTSUPP;
 		}
 		act.mac_da_idx = lut;		/* egr_lutidx = the FDB entry index */
@@ -2290,11 +2442,13 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 92. */
 		u32 lan_ldpid = 0;
 		int lut = cortina_ni_l2fe_fdb_lookup_idx(cn_l3e->ne_base,
-							gw_dmac, &lan_ldpid);
+							gw_dmac, cn_l3e->ni->fdb_key_scind,
+							&lan_ldpid);
 
 		if (lut < 0) {
 			cn_rep_dbg("refuse: DS next-hop %pM not in the L2-FDB (keeps SW path)\n",
 				   gw_dmac);
+			cn_flow_refused_last_line = __LINE__;
 			return -EOPNOTSUPP;
 		}
 		if (hw_ds_lan_ldpid >= 0)
@@ -2304,6 +2458,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 			cn_rep_dbg("refuse: DS next-hop %pM FDB ldpid=0x%02x not a LAN NI port 0..%u (keeps SW path; force with hw_ds_lan_ldpid=)\n",
 				   gw_dmac, lan_ldpid,
 				   CN_L3E_LAN_PORT_LDPID_MAX);
+			cn_flow_refused_last_line = __LINE__;
 			return -EOPNOTSUPP;
 		}
 		cn_l3e_set_ds_egress(&act, lan_ldpid);
@@ -2328,15 +2483,24 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 	/* `entry` is the core's per-flow private area, already allocated and
 	 * zeroed and freed with the entry; the cookie and the table are the
 	 * core's business, not ours. */
+	/* without it the PE writes the outer destination as ::<inner IPv4>:0 */
+	if (entry->tun && !ds_leg) {
+		act.sixrd_fmr_idx_vld = 1;
+		act.sixrd_fmr_idx = 3;
+	}
 	entry->last_hit = jiffies;
 	entry->installed_at = jiffies;
 	entry->ds = ds_leg;
+	if (ds_leg)
+		ether_addr_copy(entry->ds_nexthop, gw_dmac);
 	/* ★ "this entry belongs to a PPPoE-WAN flow", for the pppoe_* ...
 	 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 94. */
 	entry->pppoe = pppoe_sid || vlan_pppoe ||
 		       (ds_leg && READ_ONCE(cn_l3e->data_pppoe_session));
 	entry->probe = ds_leg ? hw_ds_probe : 0;
 
+	if (entry->tun)
+		cn_l3e_set_tunnel(&act, entry->tun - 1, ds_leg);
 	cn_flow_mib_assign(cn_l3e, entry, &act);
 	err = cn_l3e_flow_add(cn_l3e, &key, &act, profile, CN_L3E_WAN_MASK_ID,
 			      &entry->hash_idx, &entry->crc16);
@@ -2371,6 +2535,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 		    rb_vid != (u64)(ds_leg ? 0 : vlan_wan_vid) ||
 		    rb_cnt != (u64)(ds_leg ? 0 : 1) ||
 		    (!ds_leg && rb_tpid == 0)) {
+			cn_flow_refused_last_line = __LINE__;
 			atomic_inc(&cn_vlan_pppoe_readback);
 			pr_err_ratelimited("cortina-l3fe: %s idx=%u VLAN READBACK MISMATCH: asked vid=%u, entry holds vid=%llu cnt=%llu vld=%llu tpid_enc=%llu - entry REMOVED, flow stays on the SW fastpath\n",
 					   ds_leg ? "DS" : "US", entry->hash_idx,
@@ -2392,6 +2557,7 @@ static int cn_flow_install(void *sh, const struct gpon_flow_key *k,
 			/* every arm already logged loudly and bumped its own
 			 * counter; keep the refusal ledger consistent so
 			 * /proc still reports this flow as VLAN-refused */
+			cn_flow_refused_last_line = __LINE__;
 			cn_vlan_wan_account(ds_leg, vlan_wan_vid,
 					    CN_VLAN_WAN_DIRECT);
 			cn_l3e_flow_del(cn_l3e, entry->hash_idx, entry->crc16);
@@ -2429,6 +2595,65 @@ free:
 	return err;
 }
 
+/* A flow of a 4in6 tunnel is the flow of the WAN under it, plus the tunnel slot. */
+static int cn_flow_install_any(void *sh, const struct gpon_flow_key *k, const struct gpon_flow_act *a,
+			       const struct gpon_flow_ctx *ctx, void *priv, u32 *idx_out)
+{
+	struct net_device *wan = ctx->ds_leg ? ctx->idev : ctx->odev;
+	struct cn_flow_priv *entry = priv;
+	struct gpon_flow_ctx outer = *ctx;
+	struct gpon_flow_act act = *a;
+	struct flow_tunnel_path path = {};
+	int vid, slot, err;
+
+	if (!flow_tunnel_is_ip6tnl(wan)) {
+		if (a->routed && k->ip_ver != 6) {
+			cn_flow_refused_last_line = __LINE__;
+			cn_rep_dbg("refuse: routed IPv4 outside a tunnel (keeps SW path)\n");
+			return GPON_FLOW_NO_ROUTED_V4;
+		}
+		return cn_flow_install(sh, k, a, ctx, priv, idx_out);
+	}
+	if (k->ip_ver == 6 || !cn_l3e || !cn_l3e_install_ok) {
+		cn_flow_refused_last_line = __LINE__;
+		cn_rep_dbg("refuse: tunnel %s - %s (keeps SW path)\n", netdev_name(wan),
+			   k->ip_ver == 6 ? "IPv6 inside it" : "the engine is not ready");
+		return -EOPNOTSUPP;
+	}
+	err = flow_tunnel_resolve(wan, &path);
+	if (err) {
+		cn_flow_refused_last_line = __LINE__;
+		cn_rep_dbg("refuse: tunnel %s has no path the engine can carry (%d)\n", netdev_name(wan), err);
+		return -EOPNOTSUPP;
+	}
+	vid = cn_dev_is_lan_side(path.outer) ? -EOPNOTSUPP : cn_aft_wan_vid(path.outer);
+	if (vid < 0) {
+		err = vid;
+		cn_flow_refused_last_line = __LINE__;
+		cn_rep_dbg("refuse: tunnel %s - its outer device %s is a LAN port or its VLAN is unknown (%d)\n",
+			   netdev_name(wan), netdev_name(path.outer), err);
+		goto put_path;
+	}
+	path.vid = vid;
+	slot = flow_tunnel_get(&cn_tunnels, cn_l3e->ne_base, &path);
+	if (slot < 0) {
+		err = slot;
+		cn_flow_refused_last_line = __LINE__;
+		cn_rep_dbg("refuse: tunnel %s got no hardware slot (%d)\n", netdev_name(wan), err);
+		goto put_path;
+	}
+	entry->tun = slot + 1;
+	flow_tunnel_to_outer(&path, &outer, &act);
+	err = cn_flow_install(sh, k, &act, &outer, priv, idx_out);
+	if (err) {
+		flow_tunnel_put(&cn_tunnels, cn_l3e->ne_base, slot);
+		entry->tun = 0;
+	}
+put_path:
+	flow_tunnel_path_put(&path);
+	return err;
+}
+
 /* Tear this flow out of the hardware. The core has already ...
  * dev/MEASURED-cortina-ni-flowoffload.c.md sec 98. */
 static int cn_flow_remove(void *sh, u32 idx, void *priv)
@@ -2448,6 +2673,8 @@ static int cn_flow_remove(void *sh, u32 idx, void *priv)
 	if (entry->ds)
 		atomic_dec(&cn_ds_installed);
 	cn_pppoe_entry_gone(entry, true);
+	if (entry->tun)
+		flow_tunnel_put(&cn_tunnels, cn_l3e->ne_base, entry->tun - 1);
 	atomic_dec(&cn_flow_installed);
 	pr_debug("cn_flow_remove: removed idx=%u (flows=%d ds=%d)\n",
 		 idx, atomic_read(&cn_flow_installed),
@@ -2490,13 +2717,14 @@ static void cn_flow_note_vlan_action(void *sh, bool ds_leg, u16 vid)
 
 static const struct gpon_flow_ops cn_flow_ops = {
 	.is_lan_side		= cn_flow_is_lan_side,
-	.install		= cn_flow_install,
+	.install		= cn_flow_install_any,
 	.remove			= cn_flow_remove,
 	.stats			= cn_flow_stats_op,
 	.counters		= cn_flow_counters,
 	.note_vlan_action	= cn_flow_note_vlan_action,
 	.wan_vlan		= true,
 	.ipv6			= true,
+	.ipv4_routed		= true,	/* DS-Lite: the NAT is at the far end */
 	.priv_size		= sizeof(struct cn_flow_priv),
 };
 
@@ -2664,15 +2892,24 @@ static int cn_l3e_verify_profile_invariants(struct cn_l3e *l3e)
 }
 
 /* The per-flow counters as stock runs them: TE_PM enabled, free-running, and
- * every flow policer group passing traffic unmetered. */
+ * every flow policer group passing traffic unmetered, but groups 6 and 7 in
+ * stock's type. */
 static void cn_te_pm_enable(struct cn_l3e *l3e)
 {
 	u32 v = readl(l3e->ne_base + CN_TE_PM_CTRL);
+	u32 grp, want;
 	int g;
 
-	for (g = 0; g < 8; g++)
-		writel(CN_TE_POL_GRP_NO_POLICING,
-		       l3e->ne_base + CN_TE_POL_FLOW_GRP_CTRL(g));
+	for (g = 0; g < 8; g++) {
+		want = (g == CN_TE_POL_DEFAULT_ACTION_GRP ||
+			g == CN_TE_POL_TYPE3_POOL_GRP) ?
+		       CN_TE_POL_GRP_DEFAULT_ACTION : CN_TE_POL_GRP_NO_POLICING;
+		writel(want, l3e->ne_base + CN_TE_POL_FLOW_GRP_CTRL(g));
+		grp = readl(l3e->ne_base + CN_TE_POL_FLOW_GRP_CTRL(g));
+		if (grp != want)
+			dev_warn(l3e->dev, "l3fe: TE_POL_FLOW_GRP_CTRL%d reads %#x, wrote %#x\n",
+				 g, grp, want);
+	}
 	writel(v & ~(CN_TE_PM_DISABLE | CN_TE_PM_READ_CLEAR),
 	       l3e->ne_base + CN_TE_PM_CTRL);
 	v = readl(l3e->ne_base + CN_TE_PM_CTRL);
@@ -2726,14 +2963,12 @@ static int cn_l3e_init(struct cn_l3e *l3e)
 	/* ★ Divergence B+C (gated OFF by default): steer routed ...
 	 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 146. */
 	if (hw_l3_fwd) {
-		ret = cortina_l3fe_hw_l3_forward_enable(l3e->ne_base,
-							l3e->router_mac_valid ?
-							l3e->router_mac : NULL);
+		ret = cortina_l3fe_hw_l3_forward_enable(l3e->ne_base);
+		if (!ret)
+			ret = cn_router_macs_write(l3e);
 		dev_info(l3e->dev,
-			 "l3fe: HW L3-forwarding %s (miss->CPU, mac-cam %s, 5-tuple mask %d)\n",
-			 ret ? "enable FAILED" : "ENABLED",
-			 l3e->router_mac_valid ? "committed" : "SKIPPED (no netdev MAC)",
-			 CN_L3E_WAN_MASK_ID);
+			 "l3fe: HW L3-forwarding %s (miss->CPU, 5-tuple mask %d)\n",
+			 ret ? "enable FAILED" : "ENABLED", CN_L3E_WAN_MASK_ID);
 		/* A2: program the IPoE egress L3-IF entry (idx 2, an_sel 2 = our
 		 * WAN MAC via the my-MAC CAM) once, so an offloaded IPoE flow gets
 		 * its source MAC rewritten to the WAN MAC on egress.  Gate
@@ -2781,6 +3016,8 @@ void cortina_ni_flowoffload_quiesce(void)
 {
 	/* ⚠ THREE PHASES, AND THE LOCK IS HELD FOR TWO OF THEM. ...
 	 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 103. */
+	unregister_netdevice_notifier(&cn_router_macs_nb);	/* -ENOENT the second time */
+
 	mutex_lock(&cn_flow_offload_mutex);
 	cn_flow_table_ready = false;		/* nothing new gets past here */
 	mutex_unlock(&cn_flow_offload_mutex);
@@ -3097,13 +3334,14 @@ int cortina_ni_l3fe_debug_show(struct seq_file *m, void *v)
 	 * boot; read twice and difference for a rate.  unsupp/full/dup are NORMAL
 	 * refusals (the flow rides the SW fastpath); err is a real failure. */
 	seq_printf(m,
-		   "refused: total=%d unsupp=%d full=%d dup=%d err=%d last_errno=%d [refused != never-offered; unsupp/full/dup are normal, err is not]\n",
+		   "refused: total=%d unsupp=%d full=%d dup=%d err=%d last_errno=%d last_refuse_line=%d [refused != never-offered; unsupp/full/dup are normal, err is not]\n",
 		   atomic_read(&cn_flow_refused),
 		   atomic_read(&cn_flow_refused_unsupp),
 		   atomic_read(&cn_flow_refused_full),
 		   atomic_read(&cn_flow_refused_dup),
 		   atomic_read(&cn_flow_refused_err),
-		   atomic_read(&cn_flow_refused_last));
+		   atomic_read(&cn_flow_refused_last),
+		   cn_flow_refused_last_line);
 	/* ★ the VLAN-WAN breakdown of `unsupp`, so THIS branch is one ...
 	 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 110. */
 	seq_printf(m,
@@ -3205,6 +3443,7 @@ int cortina_ni_l3fe_debug_show(struct seq_file *m, void *v)
 		   hw_ds_offload, cn_ds_armed, atomic_read(&cn_ds_installed),
 		   atomic_read(&cn_ds_last_ldpid), CN_L3E_LAN_L3IF_IDX,
 		   hw_ds_lan_ldpid, hw_ds_probe);
+	flow_tunnel_show(m, &cn_tunnels);
 	/* ★ PER-STAGE LEDGER - the whole point of this block is that ...
 	 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 115. */
 	seq_printf(m,
@@ -3344,16 +3583,7 @@ int cortina_ni_l3fe_debug_show(struct seq_file *m, void *v)
 					continue;
 				}
 				if (hit) {
-					e->last_hit = jiffies;
-					e->hits++;
-					atomic_inc(e->ds ? &cn_l3e_ds_hits :
-							   &cn_l3e_us_hits);
-					/* ★ THE SAME ATTRIBUTION THE 5 s SWEEP DOES. Without it this ...
-					 * dev/MEASURED-cortina-ni-flowoffload.c.md sec 120. */
-					if (e->pppoe)
-						atomic_inc(e->ds ?
-							&cn_pppoe_ds_hits :
-							&cn_pppoe_us_hits);
+					cn_l3e_hit(l3e, e);
 					if (e->ds)
 						ds_now++;
 					else
@@ -3800,12 +4030,7 @@ int cortina_ni_flowoffload_probe(struct cortina_ni *ni)
 	spin_lock_init(&l3e->reg_lock);
 	spin_lock_init(&l3e->aft_lock);
 
-	/* router MAC for the my-MAC FIELD-CAM commit (same source + fallback
-	 * as the RX steer init); WAN MAC is derived as base+1 in the enable */
-	if (ni->tx && ni->tx->netdev) {
-		ether_addr_copy(l3e->router_mac, ni->tx->netdev->dev_addr);
-		l3e->router_mac_valid = true;
-	}
+	cn_router_macs_read(l3e, &l3e->macs);
 
 	/* one coherent carve: key table then FIB (stock places the FIB at
 	 * key base + 0x40000 the same way) */
@@ -3833,11 +4058,20 @@ int cortina_ni_flowoffload_probe(struct cortina_ni *ni)
 	cn_l3e_hdri_live_test(l3e);
 
 	ret = cn_flowoffload_init();
+	if (!ret) {
+		ret = register_netdevice_notifier(&cn_router_macs_nb);
+		if (ret)
+			cortina_ni_flowoffload_quiesce();	/* stops the sweep just scheduled */
+	}
 	if (ret) {
 		cn_l3e = NULL;
 		cn_l3e_free_shadow(l3e);
 		goto err_free_carve;
 	}
+
+	mutex_lock(&cn_flow_offload_mutex);
+	cn_router_macs_update();	/* gpon0 may have come since the read above */
+	mutex_unlock(&cn_flow_offload_mutex);
 
 	/* the state dump + the manual-install control are published from
 	 * cortina_ni_debugfs_init(), which runs at the end of probe */

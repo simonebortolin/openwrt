@@ -11,11 +11,17 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <json-c/json.h>
 #include <math.h>
+#include <netdb.h>
+#ifdef HAVE_TACPLUS
+#include <tacplus.h>
+#endif
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -23,16 +29,20 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <syslog.h>
 #include <time.h>
 #include <unistd.h>
 
 #define MAX_SESSIONS 16
+#define MAX_BINDS 4
 #define IDLE_TIMEOUT_S 1800
 #define MAX_LOGIN_ATTEMPTS 3
 #define MAX_LINE 1024
 #define MAX_ARCS 128
 #define MAX_REPETITIONS 32
+#define ONUS_DEADLINE_S 20	/* ten times the slowest answer measured (G01 VM, 1.95 s) */
+#define ONUS_MAX_BYTES (4 << 20)
 #define CTRL_Z "\x1a"
 
 static void die(const char *fmt, ...)
@@ -150,15 +160,26 @@ static struct {
 } olt;
 
 static const char *onus_cmd = "ubus call olt onus";
+static const char *olt_call = "ubus call olt";	/* + method + JSON: the OLT's ONU actions (OLT-MANAGEMENT.md) */
 static const char *startup_path;
-static time_t onus_read_at;
 static int onus_cache_s = 2;
+static int onus_known;		/* a complete table was read: until then an ONU is unknown, never absent */
+static double onus_read_at;	/* mono_s() at the start of the read olt.onus comes from */
+static double onus_tried_at;	/* the same of the last read that ended, failed ones too */
+static struct { pid_t pid; int fd, killed; char *text; size_t len; double started; } onus_read = { .fd = -1 };
 
 static double now_s(void)
 {
 	struct timeval tv;
 	gettimeofday(&tv, NULL);
 	return tv.tv_sec + tv.tv_usec / 1e6;
+}
+
+static double mono_s(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
 static struct strv pon_ports(void)
@@ -409,13 +430,43 @@ static void load_identity(const char *path)
 
 /* The OLT's ONU table as the C320's ONUs on its first PON port; an ONU keeps what the CLI gave it
  * (type, name, description) and, while online, the time it came online. -> 0, or -1 (logged). */
-static int read_onus(void)
+/* What the OLT measured on one ONU (OLT-MANAGEMENT.md); a field it did not give stays unmeasured. */
+static void table_word(json_object *r, const char *key, char **dst)
 {
-	FILE *p = popen(onus_cmd, "r");
-	if (!p) {
-		syslog(LOG_ERR, "reading the ONU table (%s): %s", onus_cmd, strerror(errno));
-		return -1;
-	}
+	json_object *v;
+	if (json_object_object_get_ex(r, key, &v))
+		set_str(dst, json_object_get_string(v));
+}
+
+static void table_power(json_object *r, const char *key, double *dst)
+{
+	json_object *v;
+	if (json_object_object_get_ex(r, key, &v))
+		*dst = json_object_get_double(v);
+}
+
+static void table_fields(struct onu *o, json_object *r, int up, double now)
+{
+	json_object *v;
+	table_word(r, "vendor", &o->vendor);
+	table_word(r, "version", &o->version);
+	table_word(r, "equipment_id", &o->equipment_id);
+	table_power(r, "olt_rx_dbm", &o->olt_rx_dbm);
+	table_power(r, "onu_tx_dbm", &o->onu_tx_dbm);
+	table_power(r, "onu_rx_dbm", &o->onu_rx_dbm);
+	if (json_object_object_get_ex(r, "distance_m", &v))
+		o->distance_m = json_object_get_int(v);
+	if (up && json_object_object_get_ex(r, "uptime_s", &v) && json_object_get_int(v) > 0)
+		o->online_since = (time_t)now - json_object_get_int(v);
+}
+
+/* a shell command's output parsed as JSON (NULL: not JSON), its exit status in *rc (-1: it could not start, errno) */
+static json_object *command_json(const char *cmd, int *rc)
+{
+	FILE *p = popen(cmd, "r");
+	*rc = -1;
+	if (!p)
+		return NULL;
 	char *text = NULL;
 	size_t len = 0, got;
 	char chunk[4096];
@@ -424,12 +475,41 @@ static int read_onus(void)
 		memcpy(text + len, chunk, got);
 		len += got;
 	}
-	int rc = pclose(p);
-	json_object *t = text ? (text[len] = 0, json_tokener_parse(text)) : NULL, *rows, *err;
+	*rc = pclose(p);
+	json_object *t = text ? (text[len] = 0, json_tokener_parse(text)) : NULL;
 	free(text);
-	if (rc != 0 || !t || json_object_object_get_ex(t, "error", &err) ||
-	    !json_object_object_get_ex(t, "onus", &rows) || !json_object_is_type(rows, json_type_array)) {
-		syslog(LOG_ERR, "reading the ONU table (%s): exit %d, %s", onus_cmd, rc,
+	return t;
+}
+
+/* <method> {"sn": <sn>} of the OLT -> NULL done, else why (in @why) */
+static const char *olt_onu_action(const char *method, const char *sn, char *why, size_t size)
+{
+	for (const char *c = sn; *c; c++)
+		if (!isalnum((unsigned char)*c)) {
+			snprintf(why, size, "serial %s: letters and digits only", sn);
+			return why;
+		}
+	char cmd[512];
+	int rc;
+	snprintf(cmd, sizeof(cmd), "%s %s '{\"sn\":\"%s\"}'", olt_call, method, sn);
+	json_object *t = command_json(cmd, &rc), *v;
+	if (rc == 0 && t && json_object_object_get_ex(t, "ok", &v) && json_object_get_boolean(v))
+		why = NULL;
+	else if (t && json_object_object_get_ex(t, "error", &v))
+		snprintf(why, size, "%s", json_object_get_string(v));
+	else
+		snprintf(why, size, "olt %s: %s", method, rc == -1 ? strerror(errno) : "no answer");
+	json_object_put(t);
+	return why;
+}
+
+/* the ONU command's whole output -> olt.onus; -1: not a table (logged), olt.onus is left as it was */
+static int load_onus(const char *text)
+{
+	json_object *t = json_tokener_parse(text), *rows, *err;
+	if (!t || json_object_object_get_ex(t, "error", &err) || !json_object_object_get_ex(t, "onus", &rows) ||
+	    !json_object_is_type(rows, json_type_array)) {
+		syslog(LOG_ERR, "reading the ONU table (%s): %s", onus_cmd,
 		       !t ? "not JSON" : json_object_object_get_ex(t, "error", &err) ? json_object_get_string(err)
 										: "no onus array");
 		json_object_put(t);
@@ -460,6 +540,7 @@ static int read_onus(void)
 				if (up && before[b].phase == WORKING)
 					o->online_since = before[b].online_since;
 			}
+		table_fields(o, r, up, now);
 	}
 	for (int b = 0; b < nbefore; b++)
 		onu_free(&before[b]);
@@ -470,14 +551,117 @@ static int read_onus(void)
 	return 0;
 }
 
-static void refresh_onus(void)
+static void onu_lines_apply(void);
+
+/* one read at a time, in its own process group; its output is collected by the poll loop */
+static void onus_read_start(void)
 {
-	time_t now = time(NULL);
-	if (onus_read_at && now - onus_read_at < onus_cache_s)
+	if (onus_read.pid)
 		return;
-	if (read_onus() == 0)
-		onus_read_at = now;
+	char *argv[] = { "sh", "-c", (char *)onus_cmd, NULL };
+	int p[2], err;
+	onus_read.started = mono_s();
+	if (pipe2(p, O_CLOEXEC)) {
+		syslog(LOG_ERR, "reading the ONU table (%s): pipe: %s", onus_cmd, strerror(errno));
+		onus_tried_at = onus_read.started;
+		return;
+	}
+	posix_spawn_file_actions_t files;
+	posix_spawnattr_t attr;
+	posix_spawn_file_actions_init(&files);
+	posix_spawnattr_init(&attr);
+	if (!(err = posix_spawn_file_actions_adddup2(&files, p[1], STDOUT_FILENO)) &&
+	    !(err = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP)))
+		err = posix_spawn(&onus_read.pid, "/bin/sh", &files, &attr, argv, environ);
+	posix_spawn_file_actions_destroy(&files);
+	posix_spawnattr_destroy(&attr);
+	close(p[1]);
+	if (err) {
+		syslog(LOG_ERR, "reading the ONU table (%s): cannot start: %s", onus_cmd, strerror(err));
+		close(p[0]);
+		onus_read.pid = 0;
+		onus_tried_at = onus_read.started;
+		return;
+	}
+	onus_read.fd = p[0];
+	onus_read.killed = 0;
 }
+
+static void onus_read_close(void)
+{
+	if (onus_read.fd >= 0)
+		close(onus_read.fd);
+	onus_read.fd = -1;
+}
+
+static void onus_read_kill(const char *why)
+{
+	syslog(LOG_ERR, "reading the ONU table (%s): %s: killed", onus_cmd, why);
+	if (kill(-onus_read.pid, SIGKILL))
+		syslog(LOG_ERR, "killing the ONU command: %s", strerror(errno));
+	onus_read.killed = 1;
+	onus_read_close();
+}
+
+static void onus_read_collect(void)
+{
+	char chunk[4096];
+	ssize_t got = read(onus_read.fd, chunk, sizeof(chunk));
+	if (got < 0 && errno == EINTR)
+		return;
+	if (got < 0) {
+		onus_read_kill(strerror(errno));
+	} else if (got == 0) {
+		onus_read_close();
+	} else if (onus_read.len + got > ONUS_MAX_BYTES) {
+		onus_read_kill("its output has no end");
+	} else {
+		onus_read.text = xrealloc(onus_read.text, onus_read.len + got + 1);
+		memcpy(onus_read.text + onus_read.len, chunk, got);
+		onus_read.len += got;
+		onus_read.text[onus_read.len] = 0;
+	}
+}
+
+/* one turn of the poll loop -> 1 when the read ended, the new table swapped in or the last one kept */
+static int onus_read_step(int readable)
+{
+	int status = 0;
+	if (!onus_read.pid)
+		return 0;
+	if (readable)
+		onus_read_collect();
+	if (!onus_read.killed && mono_s() - onus_read.started > ONUS_DEADLINE_S)
+		onus_read_kill("no end after its deadline");
+	if (onus_read.fd >= 0)
+		return 0;
+	pid_t done = waitpid(onus_read.pid, &status, WNOHANG);
+	if (!done || (done < 0 && errno == EINTR))
+		return 0;
+	if (done < 0)
+		syslog(LOG_ERR, "reading the ONU table (%s): waitpid: %s", onus_cmd, strerror(errno));
+	else if (!onus_read.killed && WIFSIGNALED(status))
+		syslog(LOG_ERR, "reading the ONU table (%s): ended by signal %d", onus_cmd, WTERMSIG(status));
+	else if (!onus_read.killed && WEXITSTATUS(status))
+		syslog(LOG_ERR, "reading the ONU table (%s): exit %d", onus_cmd, WEXITSTATUS(status));
+	else if (!onus_read.killed && !load_onus(onus_read.text ? onus_read.text : "")) {
+		if (!onus_known) {
+			onus_known = 1;
+			onu_lines_apply();
+			load_onus(onus_read.text);	/* ids and phases are the table's, types and names stay */
+		}
+		onus_read_at = onus_read.started;
+	}
+	onus_tried_at = onus_read.started;
+	free(onus_read.text);
+	onus_read.text = NULL;
+	onus_read.len = 0;
+	onus_read.pid = 0;
+	return 1;
+}
+
+/* is the table no older than the cache allowed at @asked? */
+static int onus_fresh(double asked) { return onus_known && onus_read_at >= asked - onus_cache_s; }
 
 /* ---- the CLI ---- */
 enum stage { ST_USERNAME, ST_PASSWORD, ST_ENABLE_PASSWORD, ST_CLI };
@@ -501,9 +685,25 @@ struct session {
 	char line[MAX_LINE];
 	int len;
 	time_t active;
+	double asked_at;	/* > 0: @line waits for a fresh ONU table since then, the bytes after it in @rest */
+	unsigned char *rest;
+	size_t nrest;
 };
 
 struct args { int n; char *s[4]; long ival[4]; };
+
+/* may @s's line run? No: it waits (asked_at) for a read begun after it was typed; a failed one leaves the last table */
+static int onus_ready(struct session *s)
+{
+	if (!s->asked_at)
+		s->asked_at = mono_s();
+	if (!onus_fresh(s->asked_at) && onus_tried_at < s->asked_at)
+		onus_read_start();
+	if (!onus_fresh(s->asked_at) && onus_tried_at < s->asked_at)
+		return 0;
+	s->asked_at = 0;
+	return 1;
+}
 
 static void pop(struct session *s)
 {
@@ -777,9 +977,45 @@ static void do_community(struct session *s, struct args *a, struct strv *out)
 	replace_line(s, prefix, line);
 }
 
-static void do_onu_add(struct session *s, struct args *a, struct strv *out)
+/* what a CLI line does to the ONU of interface @ctx -> done? */
+typedef int (*onu_fn)(const char *ctx, struct args *a, struct strv *out);
+/* the startup-config's ONU lines, in order, until the first table says which ONUs there are */
+static struct onu_line { onu_fn fn; char *ctx; struct args a; } *onu_lines;
+static int nonu_lines;
+
+static int onu_line(onu_fn fn, struct session *s, struct args *a, struct strv *out)
 {
-	char *pon = split_olt_iface(s->stack[s->depth - 1].ctx);
+	const char *ctx = s->stack[s->depth - 1].ctx;
+	if (onus_known)
+		return fn(ctx, a, out);
+	onu_lines = xrealloc(onu_lines, (nonu_lines + 1) * sizeof(*onu_lines));
+	struct onu_line *l = &onu_lines[nonu_lines++];
+	*l = (struct onu_line){ fn, xstrdup(ctx), *a };
+	for (int i = 0; i < a->n; i++)
+		l->a.s[i] = xstrdup(a->s[i]);
+	return 1;
+}
+
+static void onu_lines_apply(void)
+{
+	struct strv out = { 0 };
+	for (int k = 0; k < nonu_lines; k++) {
+		struct onu_line *l = &onu_lines[k];
+		l->fn(l->ctx, &l->a, &out);
+		for (int i = 0; i < l->a.n; i++)
+			free(l->a.s[i]);
+		free(l->ctx);
+	}
+	sv_clear(&out);
+	free(out.v);
+	free(onu_lines);
+	onu_lines = NULL;
+	nonu_lines = 0;
+}
+
+static int onu_add(const char *ctx, struct args *a, struct strv *out)
+{
+	char *pon = split_olt_iface(ctx);
 	long id = a->ival[0];
 	struct onu **list = onu_scratch();
 	int n = configured(pon, list);
@@ -787,7 +1023,7 @@ static void do_onu_add(struct session *s, struct args *a, struct strv *out)
 		if (list[i]->onu_id == id) {
 			syslog(LOG_NOTICE, "onu add refused: ONU id %ld is taken on %s", id, pon);
 			free(pon);
-			return;
+			return 0;
 		}
 	struct onu *o = onu_by_sn(a->s[2]);
 	if (!o) {
@@ -795,7 +1031,7 @@ static void do_onu_add(struct session *s, struct args *a, struct strv *out)
 	} else if (o->onu_id >= 0 || strcmp(o->pon, pon)) {
 		syslog(LOG_NOTICE, "onu add refused: %s is on %s, id %d", a->s[2], o->pon, o->onu_id);
 		free(pon);
-		return;
+		return 0;
 	}
 	int shelf, slot, port;
 	pon_numbers(pon, &shelf, &slot, &port);
@@ -810,11 +1046,14 @@ static void do_onu_add(struct session *s, struct args *a, struct strv *out)
 	}
 	free(pon);
 	sv_push(out, ".[Successful]");
+	return 1;
 }
 
-static void do_onu_delete(struct session *s, struct args *a, struct strv *out)
+static void do_onu_add(struct session *s, struct args *a, struct strv *out) { onu_line(onu_add, s, a, out); }
+
+static int onu_delete(const char *ctx, struct args *a, struct strv *out)
 {
-	char *pon = split_olt_iface(s->stack[s->depth - 1].ctx), iface[96], header[128];
+	char *pon = split_olt_iface(ctx);
 	struct onu **list = onu_scratch();
 	int n = configured(pon, list);
 	free(pon);
@@ -822,52 +1061,83 @@ static void do_onu_delete(struct session *s, struct args *a, struct strv *out)
 		struct onu *o = list[i];
 		if (o->onu_id != a->ival[0])
 			continue;
-		onu_iface(o, iface, sizeof(iface));
-		snprintf(header, sizeof(header), "interface %s", iface);
-		block_drop(header);
-		snprintf(header, sizeof(header), "pon-onu-mng %s", iface);
-		block_drop(header);
 		o->onu_id = -1;
 		set_str(&o->type, ""); set_str(&o->name, ""); set_str(&o->description, "");
 		o->phase = OFFLINE;
 		o->online_since = 0;
 		sv_push(out, ".[Successful]");
-		return;
+		return 1;
 	}
+	return 0;
+}
+
+/* its config blocks go now, in the replay too: the lines after it may fill them again */
+static void do_onu_delete(struct session *s, struct args *a, struct strv *out)
+{
+	if (!onu_line(onu_delete, s, a, out))
+		return;
+	char *pon = split_olt_iface(s->stack[s->depth - 1].ctx), header[128];
+	snprintf(header, sizeof(header), "interface gpon-onu_%s:%ld", pon, a->ival[0]);
+	block_drop(header);
+	snprintf(header, sizeof(header), "pon-onu-mng gpon-onu_%s:%ld", pon, a->ival[0]);
+	block_drop(header);
+	free(pon);
+}
+
+static int onu_name(const char *ctx, struct args *a, struct strv *out)
+{
+	(void)out;
+	struct onu *o = onu_by_iface(ctx);
+	if (o)
+		set_str(&o->name, a->s[0]);
+	return o != NULL;
 }
 
 static void do_onu_name(struct session *s, struct args *a, struct strv *out)
 {
-	(void)out;
-	struct onu *o = onu_by_iface(s->stack[s->depth - 1].ctx);
 	char line[MAX_LINE + 16];
-	if (o)
-		set_str(&o->name, a->s[0]);
+	onu_line(onu_name, s, a, out);
 	snprintf(line, sizeof(line), "name %s", a->s[0]);
 	replace_line(s, "name ", line);
 }
 
-static void do_onu_description(struct session *s, struct args *a, struct strv *out)
+static int onu_description(const char *ctx, struct args *a, struct strv *out)
 {
 	(void)out;
-	struct onu *o = onu_by_iface(s->stack[s->depth - 1].ctx);
-	char line[MAX_LINE + 16];
+	struct onu *o = onu_by_iface(ctx);
 	if (o)
 		set_str(&o->description, a->s[0]);
+	return o != NULL;
+}
+
+static void do_onu_description(struct session *s, struct args *a, struct strv *out)
+{
+	char line[MAX_LINE + 16];
+	onu_line(onu_description, s, a, out);
 	snprintf(line, sizeof(line), "description %s", a->s[0]);
 	replace_line(s, "description ", line);
 }
 
+/* the OLT's OMCI Reboot of the ONU; done: no output, as the C320 */
 static void do_onu_reboot(struct session *s, struct args *a, struct strv *out)
 {
-	(void)a; (void)out;
-	syslog(LOG_NOTICE, "onu reboot asked for %s: not wired to the OLT yet", s->stack[s->depth - 1].ctx);
+	(void)a;
+	const char *iface = s->stack[s->depth - 1].ctx;
+	struct onu *o = onu_by_iface(iface);
+	char why[256];
+	const char *err = o ? olt_onu_action("onu_reboot", o->sn, why, sizeof(why)) : "no ONU is configured there";
+	if (err) {
+		syslog(LOG_ERR, "onu reboot of %s refused: %s", iface, err);
+		sv_pushf(out, "%%Error: %s", err);
+	}
 }
 
+/* G.988 has no factory reset message: refused, never pretended */
 static void do_onu_restore(struct session *s, struct args *a, struct strv *out)
 {
-	(void)a; (void)out;
-	syslog(LOG_NOTICE, "onu restore factory asked for %s: not wired to the OLT yet", s->stack[s->depth - 1].ctx);
+	(void)a;
+	syslog(LOG_ERR, "onu restore factory of %s refused: no OMCI factory reset", s->stack[s->depth - 1].ctx);
+	sv_push(out, "%Error: restore factory is not available: OMCI has no factory reset");
 }
 
 static long long or0(long long v) { return v < 0 ? 0 : v; }
@@ -1353,8 +1623,10 @@ static void show_onu_running(struct session *s, struct args *a, struct strv *out
 
 typedef void (*handler_fn)(struct session *, struct args *, struct strv *);
 
-/* (modes, pattern, handler, is a show) -- first match wins; the syntax sources: SMARTOLT.md section 8 */
-static const struct rule { int modes; const char *pattern; handler_fn fn; int show; } RULES[] = {
+enum { SHOW = 1, ONUS = 2 /* needs the ONU table */ };
+
+/* (modes, pattern, handler, flags) -- first match wins; the syntax sources: SMARTOLT.md section 8 */
+static const struct rule { int modes; const char *pattern; handler_fn fn; int flags; } RULES[] = {
 	{ M_EXEC, "enable", do_enable, 0 },
 	{ M_EXEC, "configure terminal", do_configure, 0 },
 	{ M_EXEC, "write", do_write, 0 },
@@ -1362,27 +1634,27 @@ static const struct rule { int modes; const char *pattern; handler_fn fn; int sh
 	{ M_CONFIG_ANY, "end", do_end, 0 },
 	{ M_CONFIG_ANY, CTRL_Z, do_end, 0 },
 	{ M_SUB, "!", do_bang, 0 },
-	{ M_ANY, "show card", show_card, 1 },
-	{ M_ANY, "show card-temperature", show_card_temperature, 1 },
-	{ M_ANY, "show system-group", show_system_group, 1 },
-	{ M_ANY, "show processor", show_processor, 1 },
-	{ M_ANY, "show ip route", show_ip_route, 1 },
-	{ M_ANY, "show gpon onu uncfg", show_uncfg, 1 },
-	{ M_ANY, "show gpon onu uncfg <olt>", show_uncfg, 1 },
-	{ M_ANY, "show gpon onu state", show_state, 1 },
-	{ M_ANY, "show gpon onu state <olt>", show_state, 1 },
-	{ M_ANY, "show gpon onu state <olt> <int>", show_state, 1 },
-	{ M_ANY, "show gpon onu detail-info <onu>", show_detail, 1 },
-	{ M_ANY, "show gpon onu by sn <word>", show_by_sn, 1 },
-	{ M_ANY, "show pon power attenuation <onu>", show_attenuation, 1 },
-	{ M_ANY, "show gpon remote-onu equip <onu>", show_equip, 1 },
-	{ M_ANY, "show mac gpon onu <onu>", show_mac, 1 },
-	{ M_ANY, "show interface <onu>", show_interface_onu, 1 },
-	{ M_ANY, "show gpon profile tcont", show_tcont, 1 },
-	{ M_ANY, "show gpon profile traffic", show_traffic, 1 },
-	{ M_ANY, "show running-config interface <word>", show_running_iface, 1 },
-	{ M_ANY, "show running-config", show_running, 1 },
-	{ M_ANY, "show onu running config <onu>", show_onu_running, 1 },
+	{ M_ANY, "show card", show_card, SHOW },
+	{ M_ANY, "show card-temperature", show_card_temperature, SHOW },
+	{ M_ANY, "show system-group", show_system_group, SHOW },
+	{ M_ANY, "show processor", show_processor, SHOW },
+	{ M_ANY, "show ip route", show_ip_route, SHOW },
+	{ M_ANY, "show gpon onu uncfg", show_uncfg, SHOW | ONUS },
+	{ M_ANY, "show gpon onu uncfg <olt>", show_uncfg, SHOW | ONUS },
+	{ M_ANY, "show gpon onu state", show_state, SHOW | ONUS },
+	{ M_ANY, "show gpon onu state <olt>", show_state, SHOW | ONUS },
+	{ M_ANY, "show gpon onu state <olt> <int>", show_state, SHOW | ONUS },
+	{ M_ANY, "show gpon onu detail-info <onu>", show_detail, SHOW | ONUS },
+	{ M_ANY, "show gpon onu by sn <word>", show_by_sn, SHOW | ONUS },
+	{ M_ANY, "show pon power attenuation <onu>", show_attenuation, SHOW | ONUS },
+	{ M_ANY, "show gpon remote-onu equip <onu>", show_equip, SHOW | ONUS },
+	{ M_ANY, "show mac gpon onu <onu>", show_mac, SHOW },
+	{ M_ANY, "show interface <onu>", show_interface_onu, SHOW },
+	{ M_ANY, "show gpon profile tcont", show_tcont, SHOW },
+	{ M_ANY, "show gpon profile traffic", show_traffic, SHOW },
+	{ M_ANY, "show running-config interface <word>", show_running_iface, SHOW | ONUS },
+	{ M_ANY, "show running-config", show_running, SHOW | ONUS },
+	{ M_ANY, "show onu running config <onu>", show_onu_running, SHOW },
 	{ M_CONFIG, "hostname <word>", do_hostname, 0 },
 	{ M_CONFIG, "username <word> password <rest>", do_username, 0 },
 	{ M_CONFIG, "snmp-server community <word> <rest?>", do_community, 0 },
@@ -1393,12 +1665,12 @@ static const struct rule { int modes; const char *pattern; handler_fn fn; int sh
 	{ M_CONFIG, "vlan <int>", do_vlan, 0 },
 	{ M_CONFIG, "pon-onu-mng <onu>", do_onu_mng, 0 },
 	{ M_SUB, "pon-onu-mng <onu>", do_onu_mng, 0 },
-	{ M_IF_OLT, "onu <int> type <word> sn <word>", do_onu_add, 0 },
-	{ M_IF_OLT, "onu <int> <word> sn <word>", do_onu_add, 0 },
-	{ M_IF_OLT, "no onu <int>", do_onu_delete, 0 },
-	{ M_IF_ONU, "name <rest>", do_onu_name, 0 },
-	{ M_IF_ONU, "description <rest>", do_onu_description, 0 },
-	{ M_MNG, "reboot", do_onu_reboot, 0 },
+	{ M_IF_OLT, "onu <int> type <word> sn <word>", do_onu_add, ONUS },
+	{ M_IF_OLT, "onu <int> <word> sn <word>", do_onu_add, ONUS },
+	{ M_IF_OLT, "no onu <int>", do_onu_delete, ONUS },
+	{ M_IF_ONU, "name <rest>", do_onu_name, ONUS },
+	{ M_IF_ONU, "description <rest>", do_onu_description, ONUS },
+	{ M_MNG, "reboot", do_onu_reboot, ONUS },
 	{ M_MNG, "restore factory", do_onu_restore, 0 },
 	{ M_GPON, "profile tcont <word> <rest>", do_profile_tcont, 0 },
 	{ M_GPON, "profile traffic <word> <rest>", do_profile_traffic, 0 },
@@ -1476,7 +1748,7 @@ static void redact(const char *line, char *buf, size_t cap)
 	}
 }
 
-/* one stripped command line -> its output in @out */
+/* one stripped command line -> its output in @out; nothing is done yet when it has to wait (asked_at) */
 static void run(struct session *s, const char *text, struct strv *out)
 {
 	if (!*text)
@@ -1493,6 +1765,13 @@ static void run(struct session *s, const char *text, struct strv *out)
 		if (!((modes & M_ANY) || (modes & m) || ((modes & M_EXEC) && !s->depth)))
 			continue;
 		if (match_pattern(RULES[r].pattern, tok, ntok, &a, rest, sizeof(rest))) {
+			int onus = (RULES[r].flags & ONUS) && !replaying;
+			if (onus && !onus_ready(s))
+				goto done;
+			if (onus && !onus_known) {
+				sv_push(out, "%Error: the ONU table cannot be read");
+				goto done;
+			}
 			matched = (int)r;
 			RULES[r].fn(s, &a, out);
 			break;
@@ -1518,13 +1797,14 @@ static void run(struct session *s, const char *text, struct strv *out)
 		redact(text, shown, sizeof(shown));
 		syslog(LOG_NOTICE, "UNKNOWN cli line: %s", shown);
 	}
-	if ((in_config || s->depth) && (stored || matched < 0 || !RULES[matched].show))
+	if ((in_config || s->depth) && (stored || matched < 0 || !(RULES[matched].flags & SHOW)))
 		sv_push(&s->chunk, strcmp(text, CTRL_Z) ? text : "end");
 	if (in_config && !s->depth) {
 		for (int i = 0; i < s->chunk.n; i++)
 			sv_push(&olt.journal, s->chunk.v[i]);
 		sv_clear(&s->chunk);
 	}
+done:
 	for (int i = 0; i < ntok; i++)
 		free(copies[i]);
 }
@@ -1554,7 +1834,15 @@ static void feed(struct session *s, const char *line, struct strv *out)
 		for (int i = 0; i < olt.nusers; i++)
 			if (!strcmp(olt.users[i].name, s->user))
 				u = &olt.users[i];
-		if (u && !strcmp(u->password, text)) {
+		int ok = u && !strcmp(u->password, text);
+#ifdef HAVE_TACPLUS
+		/* the management login lockout shared with ssh and the web */
+		if (login_guard_locked(TACPLUS_CONF, s->user))
+			ok = 0;
+		else
+			login_guard_result(TACPLUS_CONF, s->user, ok, "telnet", NULL);
+#endif
+		if (ok) {
 			s->stage = ST_CLI;
 			s->base = u->privilege >= 15 ? '#' : '>';
 			syslog(LOG_INFO, "login %s", s->user);
@@ -1572,7 +1860,6 @@ static void feed(struct session *s, const char *line, struct strv *out)
 		s->stage = ST_CLI;
 		return;
 	}
-	refresh_onus();
 	run(s, text, out);
 }
 
@@ -1592,6 +1879,9 @@ static void session_free(struct session *s)
 	free(s->user);
 	sv_clear(&s->chunk);
 	free(s->chunk.v);
+	free(s->rest);
+	s->rest = NULL;
+	s->asked_at = 0;
 	if (s->fd >= 0)
 		close(s->fd);
 	s->fd = -1;
@@ -1684,18 +1974,26 @@ static void telnet_open(struct session *s)
 	free(out.v);
 }
 
-static void line_done(struct session *s)
+/* the typed line's answer, or none yet: it waits for the ONU table (asked_at) */
+static void line_answer(struct session *s)
 {
 	struct strv out = { 0 };
 	char p[256];
-	s->line[s->len] = 0;
-	send_all(s, "\r\n", 2);
 	feed(s, s->line, &out);
-	prompt(s, p, sizeof(p));
-	reply(s, &out, s->closed ? "" : p);
+	if (!s->asked_at) {
+		prompt(s, p, sizeof(p));
+		reply(s, &out, s->closed ? "" : p);
+		s->len = 0;
+	}
 	sv_clear(&out);
 	free(out.v);
-	s->len = 0;
+}
+
+static void line_done(struct session *s)
+{
+	s->line[s->len] = 0;
+	send_all(s, "\r\n", 2);
+	line_answer(s);
 }
 
 static void telnet_input(struct session *s, const unsigned char *data, size_t n)
@@ -1731,6 +2029,12 @@ static void telnet_input(struct session *s, const unsigned char *data, size_t n)
 				s->len = 1;
 			}
 			line_done(s);
+			if (s->asked_at) {
+				s->nrest = n - i - 1;
+				s->rest = xrealloc(NULL, s->nrest + 1);
+				memcpy(s->rest, data + i + 1, s->nrest);
+				return;
+			}
 		} else if (b == 8 || b == 127) {
 			if (s->len) {
 				s->len--;
@@ -1745,9 +2049,22 @@ static void telnet_input(struct session *s, const unsigned char *data, size_t n)
 	}
 }
 
+/* a read ended: the waiting line again, then what was typed after it */
+static void session_resume(struct session *s)
+{
+	line_answer(s);
+	if (s->asked_at)
+		return;
+	unsigned char *rest = s->rest;
+	s->rest = NULL;
+	telnet_input(s, rest, s->nrest);
+	free(rest);
+}
+
 /* ---- SNMP v2c ---- */
 enum { INTEGER = 0x02, OCTETS = 0x04, NUL = 0x05, OID = 0x06, IPADDR = 0x40, COUNTER32 = 0x41, GAUGE32 = 0x42,
        TIMETICKS = 0x43, COUNTER64 = 0x46, NO_SUCH_OBJECT = 0x80, NO_SUCH_INSTANCE = 0x81, END_OF_MIB = 0x82,
+       ONUS_UNKNOWN = -1 /* no table was read yet: no wire tag, answered as genErr */, GEN_ERR = 5,
        PDU_GET = 0xA0, PDU_GETNEXT = 0xA1, PDU_RESPONSE = 0xA2, PDU_SET = 0xA3, PDU_GETBULK = 0xA5 };
 
 struct oid { uint32_t a[MAX_ARCS]; int n; };
@@ -2219,12 +2536,31 @@ static void log_oid(const char *what, const struct oid *o)
 	syslog(LOG_NOTICE, "UNKNOWN snmp %s %s", what, text);
 }
 
+/* does the answer to @o depend on the ONU table? @r: the row found without it */
+static int asks_onus(int pdu, const struct oid *o, const struct row *r)
+{
+	for (int t = T_ONU_CFG; t <= T_ONU_DISTANCE_1012; t++) {
+		struct oid root, top = *o;
+		oid_parse(SUBTREES[t], &root);
+		if (top.n > root.n)
+			top.n = root.n;
+		if (!oid_cmp(&top, &root) ||
+		    (pdu != PDU_GET && oid_cmp(o, &root) < 0 && (!r || oid_cmp(&root, &r->oid) < 0)))
+			return 1;
+	}
+	return 0;
+}
+
 static struct row answer_one(const struct view *v, int pdu, const struct oid *o)
 {
 	struct row out = { .oid = *o };
-	const struct row *r;
+	const struct row *r = pdu == PDU_GET ? view_get(v, o) : view_next(v, o);
+	if (!onus_known && asks_onus(pdu, o, r)) {
+		out.tag = ONUS_UNKNOWN;
+		return out;
+	}
 	if (pdu == PDU_GET) {
-		if ((r = view_get(v, o)))
+		if (r)
 			return *r;
 		out.tag = served(o) ? NO_SUCH_INSTANCE : NO_SUCH_OBJECT;
 		log_oid("get", o);
@@ -2232,10 +2568,16 @@ static struct row answer_one(const struct view *v, int pdu, const struct oid *o)
 	}
 	if (!served(o))
 		log_oid("getnext", o);
-	if ((r = view_next(v, o)))
+	if (r)
 		return *r;
 	out.tag = END_OF_MIB;
 	return out;
+}
+
+static struct row vb_echo(const struct request *m, int i)
+{
+	return (struct row){ .oid = m->vb[i].oid, .tag = m->vb[i].tag, .bytes = (unsigned char *)m->vb[i].raw,
+			     .blen = (int)m->vb[i].rawlen, .raw_echo = 1 };
 }
 
 /* one datagram -> its response in @resp (empty: none); -1 when it does not parse */
@@ -2253,29 +2595,36 @@ static int snmp_handle(const struct view *v, const unsigned char *b, size_t len,
 		return 0;
 	}
 	struct row *ans = NULL;
-	int nans = 0;
+	int nans = 0, failed = 0; /* the index of the varbind answered with genErr */
 #define ANSWER(x) do { ans = xrealloc(ans, (nans + 1) * sizeof(*ans)); ans[nans++] = (x); } while (0)
 	if (m.pdu == PDU_SET) {
 		for (int i = 0; i < m.nvb; i++) {
-			struct row r = { .oid = m.vb[i].oid, .tag = m.vb[i].tag, .bytes = (unsigned char *)m.vb[i].raw,
-					 .blen = (int)m.vb[i].rawlen, .raw_echo = 1 };
-			log_oid("set", &r.oid);
-			ANSWER(r);
+			log_oid("set", &m.vb[i].oid);
+			ANSWER(vb_echo(&m, i));
 		}
 	} else if (m.pdu == PDU_GETBULK) {
 		long long non_rep = m.f1 < m.nvb ? m.f1 : m.nvb, reps = m.f2 < MAX_REPETITIONS ? m.f2 : MAX_REPETITIONS;
 		if (non_rep < 0)
 			non_rep = 0;
-		for (int i = 0; i < non_rep; i++)
+		for (int i = 0; i < non_rep && !failed; i++) {
 			ANSWER(answer_one(v, PDU_GETNEXT, &m.vb[i].oid));
+			failed = ans[i].tag == ONUS_UNKNOWN ? i + 1 : 0;
+		}
 		int ncur = m.nvb - (int)non_rep;
 		struct oid *cur = xrealloc(NULL, (ncur + 1) * sizeof(*cur));
 		for (int i = 0; i < ncur; i++)
 			cur[i] = m.vb[non_rep + i].oid;
-		for (long long round = 0; round < reps && ncur; round++) {
+		for (long long round = 0; round < reps && ncur && !failed; round++) {
 			int all_end = 1;
 			for (int i = 0; i < ncur; i++) {
 				struct row r = answer_one(v, PDU_GETNEXT, &cur[i]);
+				if (r.tag == ONUS_UNKNOWN) {
+					/* what is known is a valid shorter answer; the next request gets the error */
+					if (nans == non_rep)
+						failed = (int)non_rep + i + 1;
+					all_end = 1;
+					break;
+				}
 				ANSWER(r);
 				cur[i] = r.oid;
 				all_end &= r.tag == END_OF_MIB;
@@ -2285,16 +2634,23 @@ static int snmp_handle(const struct view *v, const unsigned char *b, size_t len,
 		}
 		free(cur);
 	} else {
-		for (int i = 0; i < m.nvb; i++)
+		for (int i = 0; i < m.nvb && !failed; i++) {
 			ANSWER(answer_one(v, m.pdu, &m.vb[i].oid));
+			failed = ans[i].tag == ONUS_UNKNOWN ? i + 1 : 0;
+		}
+	}
+	if (failed) {	/* RFC 3416: the request's own varbinds, with the error and its index */
+		nans = 0;
+		for (int i = 0; i < m.nvb; i++)
+			ANSWER(vb_echo(&m, i));
 	}
 #undef ANSWER
 	struct buf list = { 0 }, pdu = { 0 }, msg = { 0 };
 	for (int i = 0; i < nans; i++)
 		put_row(&list, &ans[i]);
 	put_int(&pdu, INTEGER, m.request_id);
-	put_int(&pdu, INTEGER, 0);
-	put_int(&pdu, INTEGER, 0);
+	put_int(&pdu, INTEGER, failed ? GEN_ERR : 0);
+	put_int(&pdu, INTEGER, failed);
 	put_tlv(&pdu, 0x30, list.p, list.n);
 	put_int(&msg, INTEGER, m.version);
 	put_tlv(&msg, OCTETS, m.community, m.community_len);
@@ -2315,7 +2671,8 @@ static void snmp_input(int fd)
 			syslog(LOG_ERR, "snmp: recvfrom: %s", strerror(errno));
 		return;
 	}
-	refresh_onus();
+	if (!onus_fresh(mono_s()))
+		onus_read_start();	/* for the next request: this one is answered from the last table */
 	struct view v;
 	struct buf resp = { 0 };
 	build_view(&v);
@@ -2331,29 +2688,55 @@ static void snmp_input(int fd)
 static volatile sig_atomic_t stopping;
 static void on_signal(int sig) { (void)sig; stopping = 1; }
 
+/* one IPv4 or IPv6 address; FREEBIND: an IPv6 address still in DAD binds now and serves once it is valid */
 static int bound_socket(const char *ip, int port, int type)
 {
-	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port) };
-	if (inet_pton(AF_INET, ip, &a.sin_addr) != 1)
-		die("smartoltd: --bind %s is not an IPv4 address", ip);
-	if (a.sin_addr.s_addr == htonl(INADDR_ANY))
+	struct addrinfo hints = { .ai_flags = AI_NUMERICHOST | AI_NUMERICSERV, .ai_socktype = type }, *ai;
+	char service[8];
+	snprintf(service, sizeof(service), "%d", port);
+	if (getaddrinfo(ip, service, &hints, &ai))
+		die("smartoltd: --bind %s is not an IPv4 or IPv6 address", ip);
+	int v6 = ai->ai_family == AF_INET6;
+	if (v6 ? IN6_IS_ADDR_UNSPECIFIED(&((struct sockaddr_in6 *)ai->ai_addr)->sin6_addr)
+	       : ((struct sockaddr_in *)ai->ai_addr)->sin_addr.s_addr == htonl(INADDR_ANY))
 		die("smartoltd: --bind %s listens on every interface; give the one address SmartOLT reaches", ip);
-	int fd = socket(AF_INET, type | SOCK_CLOEXEC, 0), one = 1;
+	int fd = socket(ai->ai_family, type | SOCK_CLOEXEC, 0), one = 1;
 	if (fd < 0 || setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) ||
-	    bind(fd, (struct sockaddr *)&a, sizeof(a)) || (type == SOCK_STREAM && listen(fd, 8)))
+	    (v6 && (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof(one)) ||
+		    setsockopt(fd, IPPROTO_IPV6, IPV6_FREEBIND, &one, sizeof(one)))) ||
+	    bind(fd, ai->ai_addr, ai->ai_addrlen) || (type == SOCK_STREAM && listen(fd, 8)))
 		die("smartoltd: %s port %s:%d: %s", type == SOCK_STREAM ? "telnet" : "snmp", ip, port, strerror(errno));
+	freeaddrinfo(ai);
 	return fd;
+}
+
+static void accept_session(int lfd, struct session *sessions)
+{
+	int fd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC), slot = -1;
+	for (int i = 0; i < MAX_SESSIONS && fd >= 0 && slot < 0; i++)
+		if (sessions[i].fd < 0)
+			slot = i;
+	if (fd < 0) {
+		syslog(LOG_ERR, "telnet: accept: %s", strerror(errno));
+	} else if (slot < 0) {
+		syslog(LOG_NOTICE, "telnet: %d sessions open: a new one is refused", MAX_SESSIONS);
+		close(fd);
+	} else {
+		session_reset(&sessions[slot], fd);
+		telnet_open(&sessions[slot]);
+	}
 }
 
 static void usage(void)
 {
-	die("usage: smartoltd --bind IP --identity FILE --state DIR [--telnet-port 2333] [--snmp-port 2161]\n"
-	    "                 [--onus-cmd 'ubus call olt onus'] [--onus-cache 2] [--foreground]");
+	die("usage: smartoltd --bind IP [--bind IP6 ...] --identity FILE --state DIR [--telnet-port 2333] [--snmp-port 2161]\n"
+	    "                 [--onus-cmd 'ubus call olt onus'] [--olt-call 'ubus call olt'] [--onus-cache 2] [--foreground]");
 }
 
 int main(int argc, char **argv)
 {
-	const char *bind_ip = NULL, *identity = NULL, *state = NULL;
+	const char *bind_ip[MAX_BINDS], *identity = NULL, *state = NULL;
+	int nbind = 0;
 	int telnet_port = 2333, snmp_port = 2161, foreground = 0;
 	for (int i = 1; i < argc; i++) {
 		const char *k = argv[i];
@@ -2364,16 +2747,21 @@ int main(int argc, char **argv)
 		if (i + 1 >= argc)
 			usage();
 		const char *v = argv[++i];
-		if (!strcmp(k, "--bind")) bind_ip = v;
+		if (!strcmp(k, "--bind")) {
+			if (nbind == MAX_BINDS)
+				die("smartoltd: more than %d --bind", MAX_BINDS);
+			bind_ip[nbind++] = v;
+		}
 		else if (!strcmp(k, "--identity")) identity = v;
 		else if (!strcmp(k, "--state")) state = v;
 		else if (!strcmp(k, "--onus-cmd")) onus_cmd = v;
+		else if (!strcmp(k, "--olt-call")) olt_call = v;
 		else if (!strcmp(k, "--onus-cache")) onus_cache_s = atoi(v);
 		else if (!strcmp(k, "--telnet-port")) telnet_port = atoi(v);
 		else if (!strcmp(k, "--snmp-port")) snmp_port = atoi(v);
 		else usage();
 	}
-	if (!bind_ip || !identity || !state)
+	if (!nbind || !identity || !state)
 		usage();
 	openlog("smartoltd", LOG_PID | (foreground ? LOG_PERROR : 0), LOG_DAEMON);
 	static char path[4096];
@@ -2385,46 +2773,53 @@ int main(int argc, char **argv)
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGINT, &sa, NULL);
 	signal(SIGPIPE, SIG_IGN);
-	int lfd = bound_socket(bind_ip, telnet_port, SOCK_STREAM), ufd = bound_socket(bind_ip, snmp_port, SOCK_DGRAM);
-	syslog(LOG_INFO, "listening: telnet %s:%d, snmp %s:%d, ONUs from: %s", bind_ip, telnet_port, bind_ip, snmp_port,
-	       onus_cmd);
+	int lfd[MAX_BINDS], ufd[MAX_BINDS];
+	for (int b = 0; b < nbind; b++) {
+		lfd[b] = bound_socket(bind_ip[b], telnet_port, SOCK_STREAM);
+		ufd[b] = bound_socket(bind_ip[b], snmp_port, SOCK_DGRAM);
+		syslog(LOG_INFO, "listening: telnet and snmp on %s ports %d/%d, ONUs from: %s", bind_ip[b], telnet_port,
+		       snmp_port, onus_cmd);
+	}
 	static struct session sessions[MAX_SESSIONS];
 	for (int i = 0; i < MAX_SESSIONS; i++)
 		sessions[i].fd = -1;
+	onus_read_start();
 	while (!stopping) {
-		struct pollfd fds[MAX_SESSIONS + 2] = { { lfd, POLLIN, 0 }, { ufd, POLLIN, 0 } };
-		int map[MAX_SESSIONS + 2], n = 2;
+		struct pollfd fds[MAX_SESSIONS + 2 * MAX_BINDS + 1];
+		int map[MAX_SESSIONS + 2 * MAX_BINDS], n = 0;
+		for (int b = 0; b < nbind; b++) {
+			fds[n++] = (struct pollfd){ lfd[b], POLLIN, 0 };
+			fds[n++] = (struct pollfd){ ufd[b], POLLIN, 0 };
+		}
+		int first = n;
 		for (int i = 0; i < MAX_SESSIONS; i++)
 			if (sessions[i].fd >= 0) {
-				fds[n] = (struct pollfd){ sessions[i].fd, POLLIN, 0 };
+				fds[n] = (struct pollfd){ sessions[i].fd, sessions[i].asked_at ? 0 : POLLIN, 0 };
 				map[n++] = i;
 			}
-		if (poll(fds, n, 1000) < 0) {
+		/* a negative fd is ignored; its output closed, the command's exit follows within milliseconds */
+		fds[n] = (struct pollfd){ onus_read.fd, POLLIN, 0 };
+		if (poll(fds, n + 1, onus_read.pid && onus_read.fd < 0 ? 10 : 1000) < 0) {
 			if (errno == EINTR)
 				continue;
 			die("smartoltd: poll: %s", strerror(errno));
 		}
-		if (fds[0].revents & POLLIN) {
-			int fd = accept4(lfd, NULL, NULL, SOCK_CLOEXEC), slot = -1;
-			for (int i = 0; i < MAX_SESSIONS && fd >= 0 && slot < 0; i++)
-				if (sessions[i].fd < 0)
-					slot = i;
-			if (fd < 0) {
-				syslog(LOG_ERR, "telnet: accept: %s", strerror(errno));
-			} else if (slot < 0) {
-				syslog(LOG_NOTICE, "telnet: %d sessions open: a new one is refused", MAX_SESSIONS);
-				close(fd);
-			} else {
-				session_reset(&sessions[slot], fd);
-				telnet_open(&sessions[slot]);
-			}
+		int read_ended = onus_read_step(fds[n].revents);
+		for (int b = 0; b < nbind; b++) {
+			if (fds[2 * b].revents & POLLIN)
+				accept_session(lfd[b], sessions);
+			if (fds[2 * b + 1].revents & POLLIN)
+				snmp_input(ufd[b]);
 		}
-		if (fds[1].revents & POLLIN)
-			snmp_input(ufd);
 		time_t now = time(NULL);
-		for (int k = 2; k < n; k++) {
+		for (int k = first; k < n; k++) {
 			struct session *s = &sessions[map[k]];
-			if (fds[k].revents & (POLLIN | POLLHUP | POLLERR)) {
+			if (s->asked_at) {
+				if (fds[k].revents & (POLLHUP | POLLERR))
+					s->closed = 1;
+				else if (read_ended)
+					session_resume(s);
+			} else if (fds[k].revents & (POLLIN | POLLHUP | POLLERR)) {
 				unsigned char b[4096];
 				ssize_t got = recv(s->fd, b, sizeof(b), 0);
 				if (got <= 0) {
@@ -2443,6 +2838,8 @@ int main(int argc, char **argv)
 				session_free(s);
 		}
 	}
+	if (onus_read.pid && !onus_read.killed)
+		onus_read_kill("stopping");
 	syslog(LOG_INFO, "stopping");
 	return 0;
 }

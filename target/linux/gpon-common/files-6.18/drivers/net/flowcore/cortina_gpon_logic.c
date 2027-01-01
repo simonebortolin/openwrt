@@ -16,8 +16,8 @@ u32 cg_sn_word(const u8 *p)
 	return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
 }
 
-/* ★★★ THE SERIAL-NUMBER CODEC MOVED TO THE COMMON CORE (2026-08-27), operator: *"se deberia migrar
- * ya todo los funciones del X400AXF a la familia ... */
+/* ★★★ THE SERIAL-NUMBER CODEC MOVED TO THE COMMON CORE (2026-08-27), operator: *"all the X400AXF
+ * functions should move to the family now ... */
 int cg_sn_parse(const char *s, u8 out[8])
 {
 	return gpon_sn_parse(s, out) ? -EINVAL : 0;
@@ -90,4 +90,14 @@ bool cg_dwell_step(struct cg_dwell *d, u8 cg_state, u32 now_ms)
 		return false;
 	d->state = 0;	/* the next reading starts a new episode */
 	return true;
+}
+
+u32 cg_aes_index_next(u32 index, u32 bank)
+{
+	u32 n;
+
+	if (bank)
+		return (index & 0x00ffffff) | (((index >> 24) + 1) << 24);
+	n = ((index >> 16) & 0xff) + 1;
+	return (index & 0xff00ffff) | (n < 0xff ? n << 16 : 0);	/* stock skips 0xff in this bank */
 }
