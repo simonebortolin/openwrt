@@ -13,6 +13,11 @@
  * its misc_mod.ko (BOSA power on GPIO 13) and its MiscMgr (BOSA variants
  * M2098 / M2099).
  *
+ * EXPERIMENTAL.  The AFM0003 this borrows from has never run on hardware
+ * either: the RAM map, the SFP/HSGMII side and the WAN MAC offset below are
+ * assumptions, not measurements.  Only the flash map, the boot loader and
+ * the BOSA power line are backed by a board that boots (the F6005).
+ *
  * Clean-room: board description from the stock firmware image only; no
  * serial console log of this unit yet.
  *

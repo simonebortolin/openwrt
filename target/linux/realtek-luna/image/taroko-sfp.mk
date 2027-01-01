@@ -73,7 +73,8 @@ endef
 TARGET_DEVICES += nokia_g-010g-t
 
 # RTL9601CI SFP stick on the CIG dual-bank flash (G-97S): the F6005's k0/r0
-# layout, cramfs k0 and images.
+# layout, cramfs k0 and images.  EXPERIMENTAL: its SoC side comes from the
+# AFM0003, which has never run on hardware either.
 define Device/dlink_dpn-100-c1
   $(Device/zte_f6005-common)
   DEVICE_VENDOR := D-Link
