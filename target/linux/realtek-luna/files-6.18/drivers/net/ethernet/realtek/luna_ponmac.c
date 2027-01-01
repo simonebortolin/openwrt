@@ -726,9 +726,87 @@ static const struct r960_op c2_sds_tx[] = {
 	FLD(C2_WSDS_DIG_1E,    5,  4, 0),	/* D2A interconnect = 0 (stock)   */
 	FLD(C2_SDS_REG7,      14, 14, 0),	/* SP_CFG_NEG_CLKWR_A2D = 0       */
 	FLD(C2_SDS_EXT_REG12,  8,  8, 0),	/* SEP_CFG_NEG_CLKRD_D2A = 0      */
-	FLD(C2_SDS_ANA_COM_REG22, 5, 3, 5),	/* REG_TX_AMP = 0x5               */
 	FLD(C2_SDS_ANA_COM_REG22, 2, 0, 1),	/* REG_TX_EMP = 0x1               */
+	/* REG_TX_AMP [5:3] is set by rtl9602c_ponmac_mode_set: 0x5 (V2), 0x0 (V3). */
 };
+
+/*
+ * GponModeV3, the variant the stock driver takes on rev B and later when the
+ * eFuse subtype is 9601C (3) or 9601C_VB (1). Against V2, whose sequence the
+ * path above already runs, it adds these analog settings (read from the stock
+ * _rtl9602c_ponMacGponModeV3_set of the DPN-100 rtk.ko, register names from its
+ * register table) and drives TX_AMP 0 instead of 5.
+ */
+static const struct r960_op c2_sds_v3[] = {
+	FLD(C2_SDS_ANA_COM_REG(3),     15, 14, 1),
+	FLD(C2_SDS_ANA_GPON_REG(42),    2,  2, 0),
+	FLD(C2_SDS_ANA_COM_REG(26),     6,  5, 1),
+	FLD(C2_SDS_ANA_GPON_REG(46),    9,  7, 1),
+	FLD(C2_SDS_ANA_GPON_REG(46),    6,  4, 4),
+	FLD(C2_SDS_ANA_GPON_REG(46),    3,  1, 2),
+};
+
+/*
+ * Revision and subtype as the stock driver reads them (mac_probe_tool_cid_get,
+ * dal_rtl9602c_tool_get_chipSubType):
+ * - CHIP_INFO (swcore 0x10004), opened with 0xa0000000 and closed with 0:
+ *   [15:0] chip id, [19:16] revision; the 9602C die ids are 0x0676 (revision
+ *   as read) and 0x6485 (revision + 1), so rev A reads 1;
+ * - subtype: eFuse words 0..2 (command 0x1c = index | BIT(16), data 0x20,
+ *   busy bit 16), the XOR of their low halves, bits [5:3]; 5 reads as 4.
+ */
+#define C2_CHIP_INFO		0x1B010004u
+#define C2_EFUSE_CMD		0x1B00001Cu
+#define C2_EFUSE_DATA		0x1B000020u
+
+static int c2_efuse_read(const struct luna_ops *o, u32 idx, u32 *val)
+{
+	unsigned int i;
+
+	o->wr(C2_EFUSE_CMD, idx | BIT(16));
+	for (i = 0; i < 1000u; i++) {
+		if (!(o->rd(C2_EFUSE_DATA) & BIT(16))) {
+			*val = o->rd(C2_EFUSE_DATA) & 0xffffu;
+			return 0;
+		}
+		udelay(1);
+	}
+	return -ETIMEDOUT;
+}
+
+int luna_rtl9602c_rev_subtype(const struct luna_ops *o, int *rev, int *subtype)
+{
+	u32 ci, e[3], x;
+	unsigned int i;
+
+	o->wr(C2_CHIP_INFO, 0xa0000000u);
+	ci = o->rd(C2_CHIP_INFO);
+	o->wr(C2_CHIP_INFO, 0);
+	switch (ci & 0xffffu) {
+	case 0x0676:
+		*rev = (ci >> 16) & 0xf;
+		break;
+	case 0x6485:
+		*rev = ((ci >> 16) & 0xf) + 1;
+		break;
+	default:
+		return -ENODEV;
+	}
+	for (i = 0; i < 3; i++)
+		if (c2_efuse_read(o, i, &e[i]))
+			return -ETIMEDOUT;
+	x = (((e[0] ^ e[1] ^ e[2]) >> 1) & 0x1f) >> 2;
+	*subtype = x == 5 ? 4 : (int)x;
+	return 0;
+}
+
+/* The variant the stock driver picks: 1 (rev A), 3 (9601C subtypes), else 2. */
+int luna_rtl9602c_serdes_variant(int rev, int subtype)
+{
+	if (rev < LUNA_REV_B)
+		return 1;
+	return (subtype == LUNA_SUBTYPE_9601C || subtype == LUNA_SUBTYPE_9601C_VB) ? 3 : 2;
+}
 
 /* Steps 7a + 7b: force signal-detect on so the MAC reset handshake (RST_DONE) completes (MISC_REG02
  * = 0x3000), settle 10 ms, then finally select GPON mode with the RX fully armed, settle 50 ms. */
@@ -764,7 +842,9 @@ static int rtl9602c_ponmac_mode_set(const struct luna_ops *o,
 	unsigned int i;
 	int ret;
 
-	(void)rev; (void)subtype;	/* single rev-A SerDes variant */
+	/* GponModeV3 (luna_rtl9602c_serdes_variant) adds its analog settings and
+	 * TX_AMP 0; V1 and V2 run the same sequence as before. */
+	bool v3 = luna_rtl9602c_serdes_variant(rev, subtype) == 3;
 
 	/* Steps 1 + 3 share a write phase around step 2 (the analog table). */
 	ret = r960_run(o, c2_sds_pre, ARRAY_SIZE(c2_sds_pre));
@@ -790,6 +870,12 @@ static int rtl9602c_ponmac_mode_set(const struct luna_ops *o,
 		o->wr(c2_fib_reg0_banks[i],
 		      o->rd(c2_fib_reg0_banks[i]) & ~C2_FIB_REG0_PDOWN);
 
+	if (v3) {
+		ret = r960_run(o, c2_sds_v3, ARRAY_SIZE(c2_sds_v3));
+		if (ret)
+			return ret;
+	}
+
 	/* Steps 5 + 6: burst-enable + arm the RX-CDR. */
 	ret = r960_run(o, c2_sds_rx_arm, ARRAY_SIZE(c2_sds_rx_arm));
 	if (ret)
@@ -799,6 +885,7 @@ static int rtl9602c_ponmac_mode_set(const struct luna_ops *o,
 	ret = r960_run(o, c2_sds_tx, ARRAY_SIZE(c2_sds_tx));
 	if (ret)
 		return ret;
+	luna_rfwr(o, C2_SDS_ANA_COM_REG22, 5, 3, v3 ? 0 : 5); /* REG_TX_AMP */
 
 	/* Re-apply the live-stock post-reset SDS_ANA values the golden table set
 	 * before the SDS reset wiped them: REG01 = 0x73a4 and REG11 RX_FILT = 0.

@@ -9,7 +9,9 @@ CPU_TYPE:=mips32
 # Same core errata mitigations as the taroko subtarget — both run on RLX
 # "Taroko" and both need the Lexra MDU workaround and the rlx branch fix.
 # See taroko/target.mk for the full rationale of each flag.
-CFLAGS:=-Os -pipe -mno-branch-likely -mips32 -mtune=mips32 -fno-schedule-insns2 -mfix-rlx -mdivide-breaks
+# -march=mips2: the core runs only parts of MIPS32 (clz and the trap instructions
+# are emulated by the kernel), so the packages keep to the MIPS II set it runs.
+CFLAGS:=-Os -pipe -mno-branch-likely -march=mips2 -mtune=mips32 -fno-schedule-insns2 -mfix-rlx -mdivide-breaks
 
 define Target/Description
 	Build firmware images for single-port Realtek Luna GPON ONUs without WiFi:

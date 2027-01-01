@@ -1085,6 +1085,7 @@ static int luna_chip_sw_bringup(struct luna_eth *ep)
 	/* The MAC behind the SerDes has no autoneg partner: force it as the
 	 * boot loader does (FORCE_P_ABLTY 0x16, ABLTY_FORCE_MODE 0xfff). */
 	if (serdes_port < 4) {
+		luna_mib_set_serdes_port(serdes_port);
 		iowrite32(SW_ABLTY_1G_FD_UP,
 			  ep->sw + SW_FORCE_P_ABLTY(ep, serdes_port));
 		iowrite32(0xfff,

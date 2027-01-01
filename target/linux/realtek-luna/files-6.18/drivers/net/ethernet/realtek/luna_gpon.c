@@ -793,6 +793,12 @@ MODULE_PARM_DESC(bosa_i2c_restore_pad, "restore SOC_IO_MODE_EN[13]=0 (optical-SD
 /* bosa_before_serdes: CROSS-SUBSYSTEM ORDER fix candidate (cold-start ~50% determinism). */
 static bool bosa_before_serdes;
 module_param(bosa_before_serdes, bool, 0644);
+
+/* 9602C-die PON SerDes variant: 0 = as the stock driver picks it (revision from
+ * CHIP_INFO, subtype from the eFuse), 1/2/3 = force GponModeV1/V2/V3. */
+static int serdes_variant;
+module_param(serdes_variant, int, 0444);
+MODULE_PARM_DESC(serdes_variant, "9602C PON SerDes variant: 0 auto, 1, 2 or 3");
 MODULE_PARM_DESC(bosa_before_serdes, "1=power+settle the BOSA RX before the SerDes bring-up (stock order); 0=legacy SerDes-first");
 /* bosa_settle_ms: settle delay after bosa_rx_enable when bosa_before_serdes=1, emulating
  * the working firmware's ~21ms post-reset + ready-check analog-settle before the SerDes CMU locks. */
@@ -6519,7 +6525,7 @@ static int __init rtl9602c_gpon_init(void)
 	 * reset. */
 	{
 		const char *via;
-		int sret;
+		int sret, c2_rev = LUNA_REV_B, c2_subtype = LUNA_SUBTYPE_NONE;
 
 		/* The SECOND writer of the GPIO pad array: this function writes the 9602C's
 		 * SC-indirect engine at 0x3c/0x40/0x44. */
@@ -6556,10 +6562,28 @@ static int __init rtl9602c_gpon_init(void)
 			sret = luna_ponmac_mode_set(LUNA_CHIP_9603CVD, LUNA_REV_A,
 						       LUNA_SUBTYPE_NONE,
 						       &rtl9602c_r960_ops);
-		else
-			sret = luna_ponmac_mode_set(LUNA_CHIP_9602C, LUNA_REV_A,
-						       LUNA_SUBTYPE_NONE,
+		else {
+			int rc = luna_rtl9602c_rev_subtype(&rtl9602c_r960_ops,
+							   &c2_rev, &c2_subtype);
+
+			if (rc) {
+				pr_warn("luna-gpon: 9602C revision/subtype not read (%d): SerDes V2\n", rc);
+				c2_rev = LUNA_REV_B;
+				c2_subtype = LUNA_SUBTYPE_NONE;
+			}
+			switch (serdes_variant) {
+			case 1: c2_rev = LUNA_REV_A; break;
+			case 2: c2_rev = LUNA_REV_B; c2_subtype = LUNA_SUBTYPE_NONE; break;
+			case 3: c2_rev = LUNA_REV_B; c2_subtype = LUNA_SUBTYPE_9601C; break;
+			}
+			pr_info("luna-gpon: 9602C rev %d subtype %d -> SerDes V%d%s\n",
+				c2_rev, c2_subtype,
+				luna_rtl9602c_serdes_variant(c2_rev, c2_subtype),
+				serdes_variant ? " (serdes_variant)" : "");
+			sret = luna_ponmac_mode_set(LUNA_CHIP_9602C, c2_rev,
+						       c2_subtype,
 						       &rtl9602c_r960_ops);
+		}
 		via = is_9607c ? "family-lib 9607C"
 		    : is_9603cvd ? "family-lib 9603CVD" : "family-lib 9602C";
 		/* Stability fallback if the 9602C analog is not ready: run the same recipe
@@ -6567,8 +6591,8 @@ static int __init rtl9602c_gpon_init(void)
 		if (sret && !is_9607c && !is_9603cvd) {
 			pr_warn("luna-gpon: SerDes not ready (0x%08x) -> second bring-up\n",
 				sw_rd(FIB_EXT_REG21));
-			sret = luna_ponmac_mode_set(LUNA_CHIP_9602C, LUNA_REV_A,
-						    LUNA_SUBTYPE_NONE, &rtl9602c_r960_ops);
+			sret = luna_ponmac_mode_set(LUNA_CHIP_9602C, c2_rev,
+						    c2_subtype, &rtl9602c_r960_ops);
 			via = "family-lib 9602C, second run";
 		}
 

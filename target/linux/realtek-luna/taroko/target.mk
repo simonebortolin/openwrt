@@ -18,7 +18,9 @@ CPU_TYPE:=mips32
 # is a three-operand mul writing the branch's register decides on the mul result.
 # -mdivide-breaks: the core lacks the trap instructions (teq), so gcc's divide-by-zero
 # check is a `break 7` instead: every userland division otherwise took an emulated RI.
-CFLAGS:=-Os -pipe -mno-branch-likely -mips32 -mtune=mips32 -fno-schedule-insns2 -mfix-rlx -mdivide-breaks
+# -march=mips2: the core runs only parts of MIPS32 (clz and the trap instructions
+# are emulated by the kernel), so the packages keep to the MIPS II set it runs.
+CFLAGS:=-Os -pipe -mno-branch-likely -march=mips2 -mtune=mips32 -fno-schedule-insns2 -mfix-rlx -mdivide-breaks
 
 # THE SUBTARGET IS THE CORE, AND THE NAME NOW SAYS SO.  A part belongs here when
 # its own boot banner and /proc/cpuinfo say RLX / Taroko -- nothing about its

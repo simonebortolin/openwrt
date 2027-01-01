@@ -64,6 +64,8 @@ static inline void luna_rfwr(const struct luna_ops *o, u32 phys,
 /* Bring-up entry points. */
 int luna_ponmac_mode_set(enum luna_chip chip, int rev, int subtype,
 			    const struct luna_ops *o);
+int luna_rtl9602c_rev_subtype(const struct luna_ops *o, int *rev, int *subtype);
+int luna_rtl9602c_serdes_variant(int rev, int subtype);
 
 struct seq_file;
 void luna_c7_diag(const struct luna_ops *o, struct seq_file *s);

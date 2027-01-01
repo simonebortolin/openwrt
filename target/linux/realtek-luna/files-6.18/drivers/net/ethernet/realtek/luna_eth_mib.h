@@ -39,6 +39,7 @@ struct luna_ring_ops {
 /* After luna_mib_attach(), before the netdev registers. */
 int luna_mib_ring_attach(struct net_device *ndev, const struct luna_ring_ops *ops);
 void luna_mib_phy_reapply(struct net_device *ndev);
+void luna_mib_set_serdes_port(unsigned int port);
 
 #define LUNA_EFUSE_ENTRIES	128		/* [tier 1 on the RTL9602C: its stock reader refuses entry 128] */
 #define LUNA_EFUSE_BUSY		0x10000u	/* the start bit of the command word, the busy bit of the answer */

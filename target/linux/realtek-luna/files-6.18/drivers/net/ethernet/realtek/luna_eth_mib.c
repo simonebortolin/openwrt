@@ -108,8 +108,19 @@ struct luna_mib_state {
 	unsigned int		port;	/* the copper port ethtool shows and sets */
 	struct luna_port_mode	mode[LUNA_LINK_PORTS];
 	const struct luna_ring_ops *ring;
+	u32			serdes_ports;	/* ports forced behind a SerDes link */
 };
 static struct luna_mib_state luna_mib;
+
+/* A port on a SerDes link to an external PHY: the MAC side is forced at the
+ * link rate on purpose (the boot loader and the stock driver do the same), so
+ * the forced speed/duplex is no mismatch there. */
+void luna_mib_set_serdes_port(unsigned int port)
+{
+	if (port < 32)
+		luna_mib.serdes_ports |= BIT(port);
+}
+EXPORT_SYMBOL_GPL(luna_mib_set_serdes_port);
 
 struct eth_rx_len luna_rx_len;
 EXPORT_SYMBOL_GPL(luna_rx_len);
@@ -459,7 +470,7 @@ static void luna_link_check_mac(struct luna_mib_state *s, unsigned int port)
 		netdev_err(s->ndev, "port %u: the MAC sends pause although it is set off (P_ABLTY %08x, ABLTY_FORCE_MODE %08x)\n",
 			   port, live, forced);
 
-	if (forced & (ABLTY_SPEED | ABLTY_DUPLEX))
+	if ((forced & (ABLTY_SPEED | ABLTY_DUPLEX)) && !(s->serdes_ports & BIT(port)))
 		netdev_err(s->ndev,
 			   "port %u: the MAC forces speed/duplex (ABLTY_FORCE_MODE %08x, FORCE_P_ABLTY %08x) under its PHY -- a duplex mismatch\n",
 			   port, forced,
@@ -505,7 +516,9 @@ static int luna_link_get(struct net_device *ndev,
 		mii_stat1000_mod_linkmode_lpa_t(ks->link_modes.lp_advertising, stat1000);
 	}
 
-	/* speed and duplex are the MAC's, so a mismatch with the PHY shows */
+	/* speed and duplex are the MAC's, so a mismatch with the PHY shows. Behind a
+	 * SerDes they are the link rate to the external PHY, not its copper rate:
+	 * without an MDIO path to that PHY its copper rate is not readable. */
 	mac = ioread32(s->sw + s->map->p_ablty + port * 4);
 	ks->base.speed = SPEED_UNKNOWN;
 	ks->base.duplex = DUPLEX_UNKNOWN;
