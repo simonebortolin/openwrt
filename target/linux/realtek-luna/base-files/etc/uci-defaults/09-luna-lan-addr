@@ -112,6 +112,20 @@ zte,f6005)
 	uci -q commit network
 	logger -t luna-lan-addr "board_name=$board -> lan 192.168.1.1"
 	;;
+nokia,g-010g-t)
+	# The F6005's twin (same CIG board and boot loader): the same address,
+	# so the TFTP recovery and the running system share one subnet.
+	uci -q set network.lan.ipaddr='192.168.1.1'
+	uci -q commit network
+	logger -t luna-lan-addr "board_name=$board -> lan 192.168.1.1"
+	;;
+dlink,dpn-100-c1|nokia,g-010s-q)
+	# An SFP stick reached from the host router: the stock address of the
+	# stick class, 192.168.100.1, outside the usual 192.168.1.0/24 LAN.
+	uci -q set network.lan.ipaddr='192.168.100.1'
+	uci -q commit network
+	logger -t luna-lan-addr "board_name=$board -> lan 192.168.100.1"
+	;;
 mti,malta)
 	# A virtual unit (QEMU Malta, dev/virt/virt_onu.py): its LAN is QEMU's own user network, never the lab's,
 	# so it keeps the virt subtarget's shipped 192.168.1.11 that virt_onu forwards ssh to.

@@ -59,6 +59,36 @@ define Device/zte_f6005-luci
 endef
 TARGET_DEVICES += zte_f6005-luci
 
+# The same CIG G-97CP board as the F6005 with a Semtech GN25L95 laser driver:
+# same flash map, boot loader, cramfs k0 and images.
+define Device/nokia_g-010g-t
+  $(Device/zte_f6005-common)
+  DEVICE_VENDOR := Nokia
+  DEVICE_MODEL := G-010G-T
+  DEVICE_ALT0_VENDOR := CIG
+  DEVICE_ALT0_MODEL := G-97CP
+  DEVICE_DTS := rtl9601d_g010gt
+  SUPPORTED_DEVICES := nokia,g-010g-t
+endef
+TARGET_DEVICES += nokia_g-010g-t
+
+# RTL9601CI SFP stick on the CIG dual-bank flash (G-97S): the F6005's k0/r0
+# layout, cramfs k0 and images.
+define Device/dlink_dpn-100-c1
+  $(Device/zte_f6005-common)
+  DEVICE_VENDOR := D-Link
+  DEVICE_MODEL := DPN-100
+  DEVICE_VARIANT := rev C1
+  DEVICE_ALT0_VENDOR := Nokia
+  DEVICE_ALT0_MODEL := G-010S-Q
+  DEVICE_ALT1_VENDOR := CIG
+  DEVICE_ALT1_MODEL := G-97S
+  DEVICE_DTS := rtl9601ci_dpn100
+  SOC := rtl9601ci
+  SUPPORTED_DEVICES := dlink,dpn-100-c1 nokia,g-010s-q
+endef
+TARGET_DEVICES += dlink_dpn-100-c1
+
 define Device/hsgq_x100dg
   DEVICE_VENDOR := HSGQ
   DEVICE_MODEL := X100DG
@@ -134,7 +164,7 @@ define Device/technicolor_afm0003
   IMAGE/kernel.bin := append-kernel | check-size $$(KERNEL_SIZE)
   IMAGE/rootfs.bin := append-rootfs | pad-rootfs | check-size
   IMAGE/sysupgrade.bin := append-rootfs | pad-rootfs | check-size | sysupgrade-tar rootfs=$$$$@ | append-metadata
-  # No WiFi.  SFP-module form factor (HSGMII SerDes uplink), same as X100DG.
+  # No WiFi.  SFP-module form factor (HSGMII SerDes uplink).
   # Also sold as LEOX LXT-010S-H and HiSense LTE3415-SH+ (same hardware).
   DEVICE_PACKAGES := gpon-provision
 endef

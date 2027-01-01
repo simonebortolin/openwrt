@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * D-Link DPN-100 rev C1 / Nokia G-010S-Q (CIG G-97S) GPON SFP ONU --
+ * Realtek RTL9601CI.  32 MB DDR2, 16 MB SPI-NOR (Macronix MX25L12835F,
+ * CIG dual-bank cramfs), HSGMII SerDes to the host, BOSA driven by a
+ * MiSemi M02098/M02099.
+ *
+ * SoC and SFP side as the Technicolor AFM0003 (rtl9601ci_afm0003.dts, the
+ * other RTL9601CI stick); flash map, boot loader and BOSA power line as the
+ * CIG G-97CP (rtl9601d_f6005.dts).  Read from the stock firmware
+ * R4.2.104.039 (Luna SDK 1.9.0, Linux 2.6.30.9): its mtdparts
+ * Boot 512K / Config 0x180000@0x80000 / ImageA 7M@0x200000 / ImageB 7M@0x900000,
+ * its misc_mod.ko (BOSA power on GPIO 13) and its MiscMgr (BOSA variants
+ * M2098 / M2099).
+ *
+ * Clean-room: board description from the stock firmware image only; no
+ * serial console log of this unit yet.
+ *
+ * Copyright (C) 2027 Simone Bortolin
+ */
+
+/dts-v1/;
+
+#include "rtl9602c.dtsi"
+
+/ {
+	model = "D-Link DPN-100 rev C1 / Nokia G-010S-Q (RTL9601CI, console bring-up)";
+	compatible = "dlink,dpn-100-c1", "nokia,g-010s-q", "realtek,rtl9601ci";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	/* 32 MB DDR2 with the PON packet pool holes of the other 32 MB Luna
+	 * boards.  UNVERIFIED on this unit. */
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00000000 0x016ff000>, <0x01800000 0x006ff000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		pbo_ds: stock-reserved@16ff000 {
+			no-map;
+			reg = <0x016ff000 0x00101000>;
+		};
+
+		pbo_us: stock-reserved@1eff000 {
+			no-map;
+			reg = <0x01eff000 0x00101000>;
+		};
+	};
+
+	/* BOSA: M02098/M02099 as on the F6005, reached by the stock through
+	 * apollo_i2c.  Its calibration sits in the CIG factory record (the
+	 * read-only "config" partition); nothing programs the driver yet. */
+	pon-optics {
+		realtek,optics-self-managed;
+		realtek,i2c-bus = <1>;
+	};
+
+	/* No MIB dump of this unit: the CIG G-97CP panel (one Ethernet UNI,
+	 * one UNI-G), the same ODM firmware family. */
+	#include "rtl9601d_f6005-omci-uni.dtsi"
+};
+
+/* 32 MB RAM: 256 RX ring entries.  The WAN MAC offset is not measured. */
+&nic {
+	realtek,rx-ring-entries = <256>;
+	realtek,wan-mac-offset = <1>;
+};
+
+/* CIG dual-bank 16 MiB SPI-NOR, laid out as on the F6005: OpenWrt in
+ * Image A, the stock firmware kept in Image B for recovery. */
+&spi_nor {
+	reg = <0x14000000 0x1000000>, <0x18001200 0x10>;
+	erase-size = <0x10000>;
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "boot";
+			reg = <0x000000 0x040000>;
+			read-only;
+		};
+		partition@40000 {
+			label = "env";
+			reg = <0x040000 0x020000>;
+			read-only;
+		};
+		partition@60000 {
+			/* CIG factory record and emulated EEPROM (laser
+			 * calibration), two copies 64K apart.  Never written. */
+			label = "config";
+			reg = <0x060000 0x020000>;
+			read-only;
+		};
+		partition@80000 {
+			label = "stock-cfg";
+			reg = <0x080000 0x180000>;
+			read-only;
+		};
+		partition@200000 {
+			label = "k0";
+			reg = <0x200000 0x2c0000>;
+		};
+		partition@4c0000 {
+			label = "r0";
+			reg = <0x4c0000 0x420000>;
+			linux,rootfs;
+		};
+		partition@8e0000 {
+			label = "crashlog";
+			reg = <0x8e0000 0x020000>;
+		};
+		partition@900000 {
+			label = "imageb";
+			reg = <0x900000 0x700000>;
+			read-only;
+		};
+	};
+};
+
+/* BOSA power enable: the stock misc_mod.ko of this firmware
+ * (mdr_transBosaPwrSplL) drives GPIO 13 high, as on the F6005.  Its "K"
+ * variant (mdr_transBosaPwrSplK) would use GPIO 34 instead; which one this
+ * unit carries is not known, the F6005's "L" is assumed. */
+&gpio0 {
+	bosa-power-hog {
+		gpio-hog;
+		gpios = <13 0>;
+		output-high;
+		line-name = "bosa-power";
+	};
+};
+
+&gpon {
+	memory-region = <&pbo_us>, <&pbo_ds>;
+};
