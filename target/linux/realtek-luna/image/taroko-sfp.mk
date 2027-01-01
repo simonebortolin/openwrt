@@ -5,10 +5,14 @@
 # so the kernel is built WITHOUT PCI/WiFi/flow-offload and fits the smaller
 # kernel partitions (2240 KiB on RTL9601D).
 
-define Device/zte_f6005-common
-  DEVICE_VENDOR := ZTE
-  DEVICE_MODEL := F6005
-  DEVICE_DTS := rtl9601d_f6005
+define Device/cig_g-97cp-common
+  DEVICE_VENDOR := CIG
+  DEVICE_MODEL := G-97CP
+  DEVICE_ALT0_VENDOR := ZTE
+  DEVICE_ALT0_MODEL := F6005
+  DEVICE_ALT1_VENDOR := Nokia
+  DEVICE_ALT1_MODEL := G-010G-T
+  DEVICE_DTS := rtl9601d_cig-g97cp
   DEVICE_DTS_DIR := $(DTS_DIR)/realtek-luna
   SOC := rtl9601d
   # CIG dual-bank on 16 MiB SPI-NOR: Image A (0x200000–0x900000, 7 MiB), Image B preserved.
@@ -39,56 +43,61 @@ define Device/zte_f6005-common
   # are left out subtarget-wide now (../Makefile, config/Config-*.in), so
   # they are not named here: see the note on tplink_xz005-g6.
   DEVICE_PACKAGES := gpon-provision
-  SUPPORTED_DEVICES := zte,f6005
+  # The board names the units ran before this image (zte,f6005 and
+  # nokia,g-010g-t) stay accepted, so they sysupgrade without -F.
+  SUPPORTED_DEVICES := cig,g-97cp zte,f6005 nokia,g-010g-t
 endef
 
-# Two images for the same unit: about 21 MB of RAM is left for Linux, and the
-# RAM (initramfs) boot has to hold the archive and its unpacked files at once.
-define Device/zte_f6005
-  $(Device/zte_f6005-common)
+# One image for the three names of the CIG G-97CP board (ZTE F6005 with
+# an M02099 BOSA, Nokia G-010G-T with a GN25L95): their device trees differ
+# in nothing but the board name.  Two images: about 21 MB of RAM is left
+# for Linux, and the RAM (initramfs) boot has to hold the archive and its
+# unpacked files at once.
+define Device/cig_g-97cp
+  $(Device/cig_g-97cp-common)
 endef
-TARGET_DEVICES += zte_f6005
+TARGET_DEVICES += cig_g-97cp
 
 # LuCI over plain HTTP (99-onu-http-only), the same set as the X111W minus
 # WiFi and routing extras: it is a single-jack SFU.
-define Device/zte_f6005-luci
-  $(Device/zte_f6005-common)
+define Device/cig_g-97cp-luci
+  $(Device/cig_g-97cp-common)
   DEVICE_VARIANT := LuCI
   DEVICE_PACKAGES += luci-app-gpon luci-base luci-mod-admin-full \
 	luci-theme-footstrap uhttpd uhttpd-mod-ubus rpcd rpcd-mod-file
 endef
-TARGET_DEVICES += zte_f6005-luci
+TARGET_DEVICES += cig_g-97cp-luci
 
-# The same CIG G-97CP board as the F6005 with a Semtech GN25L95 laser driver:
-# same flash map, boot loader, cramfs k0 and images.
-define Device/nokia_g-010g-t
-  $(Device/zte_f6005-common)
-  DEVICE_VENDOR := Nokia
-  DEVICE_MODEL := G-010G-T
+# RTL9601CI SFP stick on the CIG dual-bank flash: the G-97CP's k0/r0 layout,
+# cramfs k0 and images.  EXPERIMENTAL: its SoC side comes from the AFM0003,
+# which has never run on hardware either.
+define Device/cig_g-97s-common
+  $(Device/cig_g-97cp-common)
+  DEVICE_MODEL := G-97S
   DEVICE_ALT0_VENDOR := CIG
-  DEVICE_ALT0_MODEL := G-97CP
-  DEVICE_DTS := rtl9601d_g010gt
-  SUPPORTED_DEVICES := nokia,g-010g-t
-endef
-TARGET_DEVICES += nokia_g-010g-t
-
-# RTL9601CI SFP stick on the CIG dual-bank flash (G-97S): the F6005's k0/r0
-# layout, cramfs k0 and images.  EXPERIMENTAL: its SoC side comes from the
-# AFM0003, which has never run on hardware either.
-define Device/dlink_dpn-100-c1
-  $(Device/zte_f6005-common)
-  DEVICE_VENDOR := D-Link
-  DEVICE_MODEL := DPN-100
-  DEVICE_VARIANT := rev C1
-  DEVICE_ALT0_VENDOR := Nokia
-  DEVICE_ALT0_MODEL := G-010S-Q
-  DEVICE_ALT1_VENDOR := CIG
-  DEVICE_ALT1_MODEL := G-97S
-  DEVICE_DTS := rtl9601ci_dpn100
+  DEVICE_ALT0_MODEL := G-97SP
+  DEVICE_ALT1_VENDOR := Nokia
+  DEVICE_ALT1_MODEL := G-010S-Q
+  DEVICE_ALT2_VENDOR := D-Link
+  DEVICE_ALT2_MODEL := DPN-100
+  DEVICE_ALT2_VARIANT := rev C1
+  DEVICE_DTS := rtl9601ci_cig-g97s
   SOC := rtl9601ci
-  SUPPORTED_DEVICES := dlink,dpn-100-c1 nokia,g-010s-q
+  SUPPORTED_DEVICES := cig,g-97s nokia,g-010s-q dlink,dpn-100-c1
 endef
-TARGET_DEVICES += dlink_dpn-100-c1
+
+define Device/cig_g-97s
+  $(Device/cig_g-97s-common)
+endef
+TARGET_DEVICES += cig_g-97s
+
+define Device/cig_g-97s-luci
+  $(Device/cig_g-97s-common)
+  DEVICE_VARIANT := LuCI
+  DEVICE_PACKAGES += luci-app-gpon luci-base luci-mod-admin-full \
+	luci-theme-footstrap uhttpd uhttpd-mod-ubus rpcd rpcd-mod-file
+endef
+TARGET_DEVICES += cig_g-97s-luci
 
 define Device/hsgq_x100dg
   DEVICE_VENDOR := HSGQ

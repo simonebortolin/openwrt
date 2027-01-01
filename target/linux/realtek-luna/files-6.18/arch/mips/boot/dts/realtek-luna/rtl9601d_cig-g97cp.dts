@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * ZTE F6005 (CIG G-97CP) GPON ONU — Realtek RTL9603D rev 3.
- * The stock sys.cfg labels this "rtl9601d" but chipId reads RTL9603D rev 3
- * (same die as RTL9601D / RTL9602C).
- * 32 MB DDR2, 16 MB SPI-NOR (CIG dual-bank cramfs), 1× 2.5GBase-T
- * (RTL8226B-VB PHY on HiSGMII), BOSA CIG BOB30 (driver M02099).
+ * CIG G-97CP GPON ONU, also sold as ZTE F6005 and Nokia G-010G-T:
+ * Realtek RTL9601D (the F6005's chipId reads RTL9603D rev 3, same die as
+ * RTL9601D / RTL9602C).  32 MB DDR2, 16 MB SPI-NOR (CIG dual-bank cramfs),
+ * 1x 2.5GBase-T on HiSGMII.
  *
- * ODM: CIG (product code G-97CP); same plastic shell as the Nokia G-010G-T.
- * The 2.5GBase-T PHY (RTL8226B-VB) connects via HiSGMII to the SoC's
- * SerDes uplink — the mainline rtl822x PHY driver handles it once the
- * SerDes + analog patch bring-up sequence is in luna_eth.c.
+ * One image for the three: their boards differ only where no DTS property
+ * does, so this file serves them all.
+ *   ZTE F6005 (board major e5 minor 21): RTL8226B-VB PHY, CIG BOB30 BOSA
+ *     with an M02099 driver.
+ *   Nokia G-010G-T (major f4 minor 1): RTL8221B PHY, Semtech GN25L95 laser
+ *     driver; flash map, factory record and RAM map read again from its
+ *     own dumps (firmware 3FE49717AOCK12) and equal to the F6005's.
+ * Both PHYs are handled by the mainline rtl822x driver once the SerDes +
+ * analog patch bring-up sequence is in luna_eth.c; both optics calibrate
+ * themselves (realtek,optics-self-managed below).
  *
  * Clean-room: board description from observed hardware only (serial console,
  * U-Boot printenv, CIG bootloader TFTP traces on hack-gpon.org).
@@ -26,8 +31,8 @@
  * NIC blocks and never the PCIe host block, hence no "realtek,rtl9602c" root
  * compatible (pcie-luna keys on it). */
 / {
-	model = "ZTE F6005 (RTL9603D rev 3, console bring-up)";
-	compatible = "zte,f6005", "realtek,rtl9601d";
+	model = "CIG G-97CP / ZTE F6005 / Nokia G-010G-T (RTL9601D, console bring-up)";
+	compatible = "cig,g-97cp", "realtek,rtl9601d";
 
 	aliases {
 		serial0 = &uart0;
@@ -82,7 +87,7 @@
 		 * and with it the RTL8226B path.  The boot loader's pads are kept. */
 	};
 
-	#include "rtl9601d_f6005-omci-uni.dtsi"
+	#include "rtl9601d_cig-g97cp-omci-uni.dtsi"
 };
 
 /* 32 MB RAM: same ring limit as the X100DG (256 entries, ~600 KB).

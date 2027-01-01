@@ -105,23 +105,18 @@ unknown,rtl9607c-unknown)
 	uci -q commit network
 	logger -t luna-lan-addr "board_name=$board -> lan 192.168.1.14"
 	;;
-zte,f6005)
-	# The owner's bench: the CIG boot loader's own ipaddr (192.168.1.1, TFTP
-	# server .2), so U-Boot, OpenWrt and LuCI answer at ONE address.
+cig,g-97cp|zte,f6005|nokia,g-010g-t)
+	# The CIG G-97CP (ZTE F6005, Nokia G-010G-T).  The owner's bench: the CIG
+	# boot loader's own ipaddr (192.168.1.1, TFTP server .2), so U-Boot,
+	# OpenWrt and LuCI answer at ONE address.
 	uci -q set network.lan.ipaddr='192.168.1.1'
 	uci -q commit network
 	logger -t luna-lan-addr "board_name=$board -> lan 192.168.1.1"
 	;;
-nokia,g-010g-t)
-	# The F6005's twin (same CIG board and boot loader): the same address,
-	# so the TFTP recovery and the running system share one subnet.
-	uci -q set network.lan.ipaddr='192.168.1.1'
-	uci -q commit network
-	logger -t luna-lan-addr "board_name=$board -> lan 192.168.1.1"
-	;;
-dlink,dpn-100-c1|nokia,g-010s-q)
-	# An SFP stick reached from the host router: the stock address of the
-	# stick class, 192.168.100.1, outside the usual 192.168.1.0/24 LAN.
+cig,g-97s|nokia,g-010s-q|dlink,dpn-100-c1)
+	# The CIG G-97S stick (G-97SP, Nokia G-010S-Q, D-Link DPN-100 rev C1),
+	# reached from the host router: the stock address of the stick class,
+	# 192.168.100.1, outside the usual 192.168.1.0/24 LAN.
 	uci -q set network.lan.ipaddr='192.168.100.1'
 	uci -q commit network
 	logger -t luna-lan-addr "board_name=$board -> lan 192.168.100.1"

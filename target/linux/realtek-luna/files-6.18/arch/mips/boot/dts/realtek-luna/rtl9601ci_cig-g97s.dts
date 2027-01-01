@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * D-Link DPN-100 rev C1 / Nokia G-010S-Q (CIG G-97S) GPON SFP ONU --
- * Realtek RTL9601CI.  32 MB DDR2, 16 MB SPI-NOR (Macronix MX25L12835F,
+ * CIG G-97S GPON SFP ONU, also sold as CIG G-97SP, Nokia G-010S-Q and
+ * D-Link DPN-100 rev C1 -- Realtek RTL9601CI.  32 MB DDR2, 16 MB SPI-NOR (Macronix MX25L12835F,
  * CIG dual-bank cramfs), HSGMII SerDes to the host, BOSA driven by a
  * MiSemi M02098/M02099.
  *
  * SoC and SFP side as the Technicolor AFM0003 (rtl9601ci_afm0003.dts, the
- * other RTL9601CI stick); flash map, boot loader and BOSA power line as the
- * CIG G-97CP (rtl9601d_f6005.dts).  Read from the stock firmware
+ * other RTL9601CI stick); flash map, boot loader and TX_DISABLE line as the
+ * CIG G-97CP (rtl9601d_cig-g97cp.dts).  Read from the stock firmware
  * R4.2.104.039 (Luna SDK 1.9.0, Linux 2.6.30.9): its mtdparts
  * Boot 512K / Config 0x180000@0x80000 / ImageA 7M@0x200000 / ImageB 7M@0x900000,
- * its misc_mod.ko (BOSA power on GPIO 13) and its MiscMgr (BOSA variants
+ * its misc_mod.ko (the laser's TX_DISABLE on GPIO 13) and its MiscMgr (BOSA variants
  * M2098 / M2099).
  *
  * EXPERIMENTAL.  The AFM0003 this borrows from has never run on hardware
  * either: the RAM map, the SFP/HSGMII side and the WAN MAC offset below are
  * assumptions, not measurements.  Only the flash map, the boot loader and
- * the BOSA power line are backed by a board that boots (the F6005).
+ * the TX_DISABLE line are backed by a board that boots (the F6005).
  *
  * Clean-room: board description from the stock firmware image only; no
  * serial console log of this unit yet.
@@ -29,8 +29,8 @@
 #include "rtl9602c.dtsi"
 
 / {
-	model = "D-Link DPN-100 rev C1 / Nokia G-010S-Q (RTL9601CI, console bring-up)";
-	compatible = "dlink,dpn-100-c1", "nokia,g-010s-q", "realtek,rtl9601ci";
+	model = "CIG G-97S / Nokia G-010S-Q / D-Link DPN-100 rev C1 (RTL9601CI, console bring-up)";
+	compatible = "cig,g-97s", "realtek,rtl9601ci";
 
 	aliases {
 		serial0 = &uart0;
@@ -80,7 +80,7 @@
 
 	/* No MIB dump of this unit: the CIG G-97CP panel (one Ethernet UNI,
 	 * one UNI-G), the same ODM firmware family. */
-	#include "rtl9601d_f6005-omci-uni.dtsi"
+	#include "rtl9601d_cig-g97cp-omci-uni.dtsi"
 };
 
 /* 32 MB RAM: 256 RX ring entries.  The WAN MAC offset is not measured. */
