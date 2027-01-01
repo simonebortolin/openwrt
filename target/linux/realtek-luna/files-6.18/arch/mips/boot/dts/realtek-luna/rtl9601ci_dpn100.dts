@@ -69,6 +69,13 @@
 	pon-optics {
 		realtek,optics-self-managed;
 		realtek,i2c-bus = <1>;
+		/* GPIO 13 is the laser's TX_DISABLE, high = no light: the stock
+		 * gpon.ko rtk_setlaster(on) calls mdr_transBosaPwrSplL(on), which
+		 * drives GPIO 13 to !on.  The driver holds it high until activation
+		 * and releases it when the link needs the laser (as on the X100DG). */
+		/* This firmware's "K" transceiver (mdr_transBosaPwrSplK) uses GPIO 34
+		 * instead; which one this unit carries is not known, "L" is assumed. */
+		tx-disable-gpios = <&gpio0 13 0>;
 	};
 
 	/* No MIB dump of this unit: the CIG G-97CP panel (one Ethernet UNI,
@@ -133,19 +140,6 @@
 			reg = <0x900000 0x700000>;
 			read-only;
 		};
-	};
-};
-
-/* BOSA power enable: the stock misc_mod.ko of this firmware
- * (mdr_transBosaPwrSplL) drives GPIO 13 high, as on the F6005.  Its "K"
- * variant (mdr_transBosaPwrSplK) would use GPIO 34 instead; which one this
- * unit carries is not known, the F6005's "L" is assumed. */
-&gpio0 {
-	bosa-power-hog {
-		gpio-hog;
-		gpios = <13 0>;
-		output-high;
-		line-name = "bosa-power";
 	};
 };
 
