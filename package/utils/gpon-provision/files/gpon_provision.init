@@ -485,7 +485,7 @@ set_wifi_cal() {
 
 # $1 = fresh: read the factory again (a retry); else provision()'s read stands.
 try_identity() {
-	local part calpart source sn p backend
+	local part source sn p backend
 
 	config_load gpon
 	config_get part storage config_part config
@@ -498,15 +498,8 @@ try_identity() {
 	RTL8290B|self-managed) ;;
 	*) stage_gn_cal "$part" || return 1 ;;
 	esac
-	# The RTL8290B calibration may live apart from the identity: the UF-Instant
-	# keeps its factory europa.data in the read-only "hw" partition.
-	config_get calpart storage cal_part ''
-	[ -n "$calpart" ] || case "$(cat /tmp/sysinfo/board_name 2>/dev/null)" in
-		ubnt,uf-instant) calpart=hw ;;
-		*) calpart="$part" ;;
-	esac
-	laser_from_unit "$calpart" "$backend" || return 1
-	optical_from_unit "$calpart" "$backend"
+	laser_from_unit "$part" "$backend" || return 1
+	optical_from_unit "$part" "$backend"
 	set_password "$part"
 	set_omci_identity "$part"
 
