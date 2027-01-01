@@ -119,6 +119,30 @@ define Device/hsgq_x100dg
 endef
 TARGET_DEVICES += hsgq_x100dg
 
+define Device/ubnt_uf-instant
+  DEVICE_VENDOR := Ubiquiti
+  DEVICE_MODEL := UFiber Instant
+  DEVICE_ALT0_VENDOR := Ubiquiti
+  DEVICE_ALT0_MODEL := UF-Instant
+  DEVICE_DTS := rtl9601ci_uf-instant
+  DEVICE_DTS_DIR := $(DTS_DIR)/realtek-luna
+  SOC := rtl9601ci
+  # EXPERIMENTAL, never booted: written from a stock flash dump only.
+  # 16 MiB SPI-NOR, the stock dual-bank layout; OpenWrt takes bank 0 as it is,
+  #   k0 = 0x300000 (3072k) at 0x80000, r0 = 0x4b0000 (4800k) at 0x380000,
+  # bank 1 keeps the stock firmware.
+  KERNEL_SIZE := $(call flash_kernel_size,3072k)
+  IMAGE_SIZE := 4800k
+  IMAGES := kernel.bin rootfs.bin sysupgrade.bin
+  IMAGE/kernel.bin := append-kernel | check-size $$(KERNEL_SIZE)
+  IMAGE/rootfs.bin := append-rootfs | check-size
+  IMAGE/sysupgrade.bin := append-rootfs | pad-rootfs | check-size | sysupgrade-tar rootfs=$$$$@ | append-metadata
+  # gpon-provision: the RTL8290B calibration is europa.data in "hw", a layout not
+  # decoded yet: the laser stays off until it is.
+  DEVICE_PACKAGES := gpon-provision
+endef
+TARGET_DEVICES += ubnt_uf-instant
+
 define Device/tplink_xz005-g6
   DEVICE_VENDOR := TP-Link
   DEVICE_MODEL := XZ005-G6

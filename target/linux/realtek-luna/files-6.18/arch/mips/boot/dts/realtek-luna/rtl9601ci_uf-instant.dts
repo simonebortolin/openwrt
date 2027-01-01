@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Ubiquiti UFiber Instant (UF-Instant) GPON SFP ONU -- Realtek RTL9601CI (die
+ * RTL9602C).  EXPERIMENTAL, NEVER BOOTED: written from a flash dump of the
+ * stock firmware only (Anime4000/RTL960x, Firmware/UF-Instant), without a
+ * serial log.
+ *
+ * SFP stick, 64 MB RAM, 16 MB SPI-NOR, no WiFi.  The board is the X100DG's
+ * kind: the stock firmware (Luna SDK 1.9.0, Linux 2.6.30.9, dal_rtl9602c)
+ * loads the RTL8290B driver as
+ *   insmod europa_drv.ko I2C_PORT=1 INTR_PIN=0 TXDIS_PIN=13 TXPWR_PIN=15
+ * and keeps this unit's factory laser calibration as europa.data (1600 bytes)
+ * in the read-only "hw" partition, a copy of it in "config".  gpon-provision
+ * reads it from "hw", but this SDK's layout is not the rtl8290b.data one: the
+ * 150-byte laser block at 1400 is all zero and the RX polynomial is quadratic.
+ * So the laser STAYS OFF (no GPON) until that layout is decoded; LAN and the
+ * console are what this image can bring up.
+ *
+ * RTL9601CI: the stock PON SerDes setup for the RTL9601C subtypes differs
+ * from the RTL9601D's from chip revision 2; this driver runs the first setup
+ * on every RTL9602C die, so the PON link is the first thing to check.
+ *
+ * Copyright (C) 2027 Simone Bortolin
+ */
+
+/dts-v1/;
+
+#include "rtl9602c.dtsi"
+#include "luna_onu_nor.dtsi"
+
+/ {
+	model = "Ubiquiti UFiber Instant (RTL9601CI, console bring-up)";
+	compatible = "ubnt,uf-instant", "realtek,rtl9601ci";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	/* 64 MB: ASSUMED the map of the 64 MB V2801RGW (same die and SDK), its
+	 * PON packet pools at 0x02f00000 (DS) and 0x03f00000 (US). */
+	memory@0 {
+		reg = <0x00000000 0x02f00000>, <0x03000000 0x00f00000>;
+	};
+
+	reserved-memory {
+		pbo_ds: stock-reserved@2f00000 {
+			no-map;
+			reg = <0x02f00000 0x00100000>;
+		};
+
+		pbo_us: stock-reserved@3f00000 {
+			no-map;
+			reg = <0x03f00000 0x00100000>;
+		};
+	};
+
+	/* RTL8290B on I2C bus 1, the pins of the stock europa_drv line above.
+	 * TX_POWER polarity as on the X100DG (same europa_drv): low = powered. */
+	pon-optics {
+		realtek,i2c-bus = <1>;
+		tx-disable-gpios = <&gpio0 13 0>;	/* stock europa_drv TXDIS_PIN=13 */
+		tx-power-gpios = <&gpio0 15 1>;	/* stock europa_drv TXPWR_PIN=15 */
+	};
+
+	/* ASSUMED: one Ethernet UNI, as on the X100DG stick. */
+	#include "rtl9601d_x100dg-omci-uni.dtsi"
+};
+
+/* The WAN MAC offset is a placeholder.  The host SerDes is left to the boot
+ * loader (stock LAN_SDS_MODE is 1). */
+&nic {
+	realtek,wan-mac-offset = <1>;
+};
+
+/* 16 MiB SPI-NOR, the stock dual-bank layout from its U-Boot environment
+ * (mtdparts0, fl_* variables).  OpenWrt takes bank 0 as the stock sizes give
+ * it (k0 3M, r0 4800K), bank 1 keeps the stock firmware.  U-Boot's b0 runs
+ * bootm 0x94080000 (k0 in place) with root=31:5, so r0 stays mtd5. */
+&spi_nor {
+	reg = <0x14000000 0x1000000>, <0x18001200 0x10>;
+
+	partitions {
+		partition@44000 {
+			reg = <0x044000 0x03c000>;	/* 240K config (jffs2) */
+		};
+		partition@80000 {
+			label = "k0";
+			reg = <0x080000 0x300000>;	/* 3M kernel */
+		};
+		partition@380000 {
+			label = "r0";
+			reg = <0x380000 0x4b0000>;	/* 4800K rootfs + rootfs_data */
+			linux,rootfs;
+		};
+		partition@830000 {
+			label = "k1";
+			reg = <0x830000 0x300000>;	/* stock kernel, bank 1 */
+			read-only;
+		};
+		partition@b30000 {
+			label = "r1";
+			reg = <0xb30000 0x4b0000>;	/* stock rootfs, bank 1 */
+			read-only;
+		};
+		partition@fe0000 {
+			/* Factory data: europa.data, this unit's RTL8290B calibration. */
+			label = "hw";
+			reg = <0xfe0000 0x010000>;
+			read-only;
+		};
+		partition@ff0000 {
+			label = "sec";
+			reg = <0xff0000 0x010000>;
+			read-only;
+		};
+	};
+};
+
+/* LED indices are not known yet, nor is the reset button's GPIO: the shared
+ * reset key of luna_onu.dtsi stays off rather than probe without a pin. */
+/ {
+	keys {
+		status = "disabled";
+	};
+};

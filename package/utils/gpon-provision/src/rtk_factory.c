@@ -1032,6 +1032,20 @@ static int do_bosa_cal(const char *part, const char *out)
 	return 0;
 }
 
+/*
+ * The RTL8290B calibration file: rtl8290b.data (4096 bytes) on most Luna boards,
+ * europa.data (1600 bytes, same layout up to the laser block) where the SDK names
+ * it after its europa driver, e.g. the UF-Instant's read-only "hw" partition.
+ */
+static long read_europa_cal(uint32_t n)
+{
+	long flen = jffs2_read_file(partbuf, n, "rtl8290b.data");
+
+	if (flen <= 0)	/* absent reads as 0 bytes, a broken image as -1 */
+		flen = jffs2_read_file(partbuf, n, "europa.data");
+	return flen;
+}
+
 static int do_optical_cal(const char *part)
 {
 	uint8_t blob[4096];
@@ -1042,10 +1056,10 @@ static int do_optical_cal(const char *part)
 	got = part_read(part, devpath, sizeof devpath);
 	if (got < 0)
 		return 1;
-	flen = jffs2_read_file(partbuf, (uint32_t)got, "rtl8290b.data");
+	flen = read_europa_cal((uint32_t)got);
 
 	if (flen < 1388) {
-		fprintf(stderr, "rtk_factory: rtl8290b.data absent or too short (%ld)\n", flen);
+		fprintf(stderr, "rtk_factory: rtl8290b.data/europa.data absent or too short (%ld)\n", flen);
 		return 1;
 	}
 	memcpy(blob, filebuf, sizeof blob < (size_t)flen ? sizeof blob : (size_t)flen);
@@ -1095,9 +1109,17 @@ static int do_laser_cal(const char *part)
 	got = part_read(part, devpath, sizeof devpath);
 	if (got < 0)
 		return 1;
-	flen = jffs2_read_file(partbuf, (uint32_t)got, "rtl8290b.data");
+	flen = read_europa_cal((uint32_t)got);
 	if (flen < LASER_PARAM_OFF + LASER_PARAM_LEN) {
-		fprintf(stderr, "rtk_factory: rtl8290b.data absent or too short (%ld)\n", flen);
+		fprintf(stderr, "rtk_factory: rtl8290b.data/europa.data absent or too short (%ld)\n", flen);
+		return 1;
+	}
+	/* An all-zero block is no calibration: the 1600-byte europa.data of the Luna
+	 * SDK 1.9 UF-Instant holds zeros there, its laser settings laid out elsewhere. */
+	for (i = 0; i < LASER_PARAM_LEN && !filebuf[LASER_PARAM_OFF + i]; i++)
+		;
+	if (i == LASER_PARAM_LEN) {
+		fprintf(stderr, "rtk_factory: no laser parameter block at %d (all zero)\n", LASER_PARAM_OFF);
 		return 1;
 	}
 	printf("param_block=");
