@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * ODI DFP-34X-2C3 (and the Realtek based DFP-34X-2C2) GPON ONU in an SFP
+ * module: Realtek RTL9601D (die RTL9602C), 32 MB DDR2, 8 MB SPI-NOR, the SFP
+ * edge connector on the switch's SerDes lane (port 0), a Semtech GN25L95
+ * laser driver on I2C.
+ *
+ * Board facts from micallan17/open-wave-fiber-onu-fw (ReefOS),
+ * linux/arch/mips/boot/dts/realtek/dfp-34x-2c3.dts at commit
+ * 5ea63eab30c075c1ff6ee47298ca02e74301e1e4, GPL-2.0-only, rewritten for the
+ * bindings of this target:
+ *   - PON packet pools DS 0x016ff000 and US 0x01eff000, 0x101000 each;
+ *   - laser driver GN25L95 at 0x50 (A0h) / 0x51 (A2h), TX_DISABLE on
+ *     GPIO 13, high = no light (measured there);
+ *   - the Luna U-Boot starts the kernel at the start of k0 with root=31:5.
+ * The optics sit on the SoC's second I2C port (bus 1), as odi-oss found.
+ *
+ * Flash: the X100DG's one bank over the vendor's two (same 8 MiB vendor
+ * layout, same boot loader contract), k0 2816K at 0x80000, r0 4736K.
+ *
+ * EXPERIMENTAL, NEVER BOOTED with this image.  The host SerDes is left as
+ * the boot loader set it (no realtek,serdes-mode), as on the other sticks
+ * of this target; no reset button is known.
+ */
+
+/dts-v1/;
+
+#include "rtl9602c.dtsi"
+#include "luna_onu_nor.dtsi"
+
+/ {
+	model = "ODI DFP-34X-2C3 (RTL9601D, console bring-up)";
+	compatible = "odi,dfp-34x-2c3", "realtek,rtl9601d";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	memory@0 {
+		reg = <0x00000000 0x016ff000>, <0x01800000 0x006ff000>;
+	};
+
+	reserved-memory {
+		pbo_ds: stock-reserved@16ff000 {
+			no-map;
+			reg = <0x016ff000 0x00101000>;
+		};
+
+		pbo_us: stock-reserved@1eff000 {
+			no-map;
+			reg = <0x01eff000 0x00101000>;
+		};
+	};
+
+	keys {
+		status = "disabled";
+	};
+
+	/* GN25L95: it runs its own laser loops from its EEPROM. */
+	pon-optics {
+		realtek,optics-self-managed;
+		realtek,i2c-bus = <1>;
+		tx-disable-gpios = <&gpio0 13 0>;
+	};
+
+	#include "rtl9601d_cig-g97cp-omci-uni.dtsi"
+};
+
+&nic {
+	realtek,rx-ring-entries = <256>;
+	realtek,wan-mac-offset = <1>;
+};
+
+&spi_nor {
+	reg = <0x14000000 0x800000>, <0x18001200 0x10>;
+
+	partitions {
+		partition@44000 {
+			reg = <0x044000 0x03c000>;
+		};
+		partition@80000 {
+			label = "k0";
+			reg = <0x080000 0x2c0000>;	/* 2816K kernel */
+		};
+		partition@340000 {
+			label = "r0";
+			reg = <0x340000 0x4a0000>;	/* 4736K rootfs + rootfs_data */
+			linux,rootfs;
+		};
+		partition@7e0000 {
+			label = "crashlog";	/* declared last: r0 stays mtd5 */
+			reg = <0x7e0000 0x020000>;
+		};
+	};
+};

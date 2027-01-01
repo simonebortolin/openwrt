@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Nokia G-010G-R GPON ONU, also sold as CIG G-97CL: Realtek RTL9601D, 32 MB
+ * DDR2, 16 MB SPI-NOR (CIG dual-bank cramfs), one Gigabit Ethernet port.
+ *
+ * EXPERIMENTAL, NEVER BOOTED.  The board is the G-97CP's (Nokia G-010G-T,
+ * rtl9601d_cig-g97cp.dts) but for the LAN: the two run the same stock
+ * firmware (3FE49717AOCK), whose boot loader prints the board type, major
+ * f4 on the G-010G-T and f2 on the G-010G-R.  Its l2_drv.ko takes the
+ * external RTL8221B behind the HSGMII SerDes only for type 0xf4 and the
+ * chip's own Gigabit PHY (l2_apollo_cfg_uni_phy) for the others, so this
+ * board declares no SerDes: the NIC leaves the SerDes alone and brings up
+ * the internal PHYs, as on the HSGMII-less X100DG, whose Gigabit jack is
+ * switch port 1.
+ *
+ * Taken from the G-97CP without a measurement on this board: the RAM map
+ * and PON packet pools, the WAN MAC offset, the optics on I2C bus 1 with
+ * TX_DISABLE on GPIO 13, the OMCI panel and the PON/LOS LED indices (the
+ * stock misc_mod.ko sets the LEDs per board type).  Flash map, boot loader
+ * and image format are those of the G-010G-T firmware the two share.
+ *
+ * Clean-room: board description from the stock firmware image only.
+ *
+ * Copyright (C) 2027 Simone Bortolin
+ */
+
+#include "rtl9601d_cig-g97cp.dts"
+
+/ {
+	model = "Nokia G-010G-R / CIG G-97CL (RTL9601D, console bring-up)";
+	compatible = "nokia,g-010g-r", "cig,g-97cl", "realtek,rtl9601d";
+};
+
+/* No SerDes: the LAN jack is on the internal Gigabit PHY. */
+&nic {
+	/delete-property/ realtek,serdes-mode;
+	/delete-property/ realtek,serdes-port;
+};

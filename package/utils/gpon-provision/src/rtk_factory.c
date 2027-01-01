@@ -1033,9 +1033,11 @@ static int do_bosa_cal(const char *part, const char *out)
 }
 
 /*
- * The RTL8290B calibration file: rtl8290b.data (4096 bytes) on most Luna boards,
- * europa.data (1600 bytes, same layout up to the laser block) where the SDK names
- * it after its europa driver, e.g. the UF-Instant's read-only "hw" partition.
+ * The RTL8290B calibration file: rtl8290b.data (4096 bytes) on most Luna boards.
+ * europa.data (1600 bytes) is the file of the older RTL8290 ("Europa") laser
+ * driver, e.g. in the UF-Instant's read-only "hw" partition: A0h and A2h at the
+ * same offsets, but its laser settings are a register image (512) and a table
+ * by temperature (1024), not the block at 1400.
  */
 static long read_europa_cal(uint32_t n)
 {

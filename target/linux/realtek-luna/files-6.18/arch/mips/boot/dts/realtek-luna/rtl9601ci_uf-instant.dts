@@ -7,14 +7,16 @@
  *
  * SFP stick, 64 MB RAM, 16 MB SPI-NOR, no WiFi.  The board is the X100DG's
  * kind: the stock firmware (Luna SDK 1.9.0, Linux 2.6.30.9, dal_rtl9602c)
- * loads the RTL8290B driver as
+ * loads the driver of its RTL8290 ("Europa") laser driver, not an RTL8290B:
  *   insmod europa_drv.ko I2C_PORT=1 INTR_PIN=0 TXDIS_PIN=13 TXPWR_PIN=15
- * and keeps this unit's factory laser calibration as europa.data (1600 bytes)
- * in the read-only "hw" partition, a copy of it in "config".  gpon-provision
- * reads it from "hw", but this SDK's layout is not the rtl8290b.data one: the
- * 150-byte laser block at 1400 is all zero and the RX polynomial is quadratic.
- * So the laser STAYS OFF (no GPON) until that layout is decoded; LAN and the
- * console are what this image can bring up.
+ * ("RTL8290 driver version", rtl8290_* functions, A0h part number RTL8290).
+ * This unit's factory calibration is europa.data (1600 bytes) in the
+ * read-only "hw" partition, a copy of it in "config": A0h at 0, A2h at 256,
+ * an image of the registers 0x200-0x27f at 512, the APD table at 768 and the
+ * bias/modulation table by temperature at 1024.  luna_gpon drives the
+ * RTL8290B start-up only (one parameter block, no temperature table), so
+ * the laser STAYS OFF (no GPON) on this board; LAN and the console are what
+ * this image can bring up.
  *
  * RTL9601CI: the stock PON SerDes setup for the RTL9601C subtypes differs
  * from the RTL9601D's from chip revision 2; this driver runs the first setup

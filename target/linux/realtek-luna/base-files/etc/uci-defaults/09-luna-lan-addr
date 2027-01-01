@@ -105,7 +105,7 @@ unknown,rtl9607c-unknown)
 	uci -q commit network
 	logger -t luna-lan-addr "board_name=$board -> lan 192.168.1.14"
 	;;
-cig,g-97cp|zte,f6005|nokia,g-010g-t)
+cig,g-97cp|zte,f6005|nokia,g-010g-t|nokia,g-010g-r)
 	# The CIG G-97CP (ZTE F6005, Nokia G-010G-T).  The owner's bench: the CIG
 	# boot loader's own ipaddr (192.168.1.1, TFTP server .2), so U-Boot,
 	# OpenWrt and LuCI answer at ONE address.

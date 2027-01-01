@@ -18,7 +18,7 @@ tplink,xz005-g6)
 	ubootenv_add_mtd "env" "0x0" "0x2000" "0x1000" "2"
 	ubootenv_add_mtd "env2" "0x0" "0x2000" "0x1000" "2"
 	;;
-cig,g-97cp|zte,f6005)
+cig,g-97cp|zte,f6005|nokia,g-010g-t|nokia,g-010g-r)
 	# Redundant environment, 8 KiB copies at +0 and +0x2000 of ONE 64 KiB
 	# sector; the partition is read-only, so fw_printenv only.  fw_env
 	# refuses a copy that does not start on a "sector" of the size given

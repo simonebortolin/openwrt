@@ -68,6 +68,34 @@ define Device/cig_g-97cp-luci
 endef
 TARGET_DEVICES += cig_g-97cp-luci
 
+# Nokia G-010G-R (CIG G-97CL): the G-010G-T's board and firmware with the
+# LAN on the RTL9601D's own Gigabit PHY, so its own device tree (no SerDes).
+# EXPERIMENTAL: never booted.
+define Device/nokia_g-010g-r-common
+  $(Device/cig_g-97cp-common)
+  DEVICE_VENDOR := Nokia
+  DEVICE_MODEL := G-010G-R
+  DEVICE_ALT0_VENDOR := CIG
+  DEVICE_ALT0_MODEL := G-97CL
+  DEVICE_ALT1_VENDOR :=
+  DEVICE_ALT1_MODEL :=
+  DEVICE_DTS := rtl9601d_nokia-g-010g-r
+  SUPPORTED_DEVICES := nokia,g-010g-r cig,g-97cl
+endef
+
+define Device/nokia_g-010g-r
+  $(Device/nokia_g-010g-r-common)
+endef
+TARGET_DEVICES += nokia_g-010g-r
+
+define Device/nokia_g-010g-r-luci
+  $(Device/nokia_g-010g-r-common)
+  DEVICE_VARIANT := LuCI
+  DEVICE_PACKAGES += luci-app-gpon luci-base luci-mod-admin-full \
+	luci-theme-footstrap uhttpd uhttpd-mod-ubus rpcd rpcd-mod-file
+endef
+TARGET_DEVICES += nokia_g-010g-r-luci
+
 # RTL9601CI SFP stick on the CIG dual-bank flash: the G-97CP's k0/r0 layout,
 # cramfs k0 and images.  EXPERIMENTAL: its SoC side comes from the AFM0003,
 # which has never run on hardware either.
@@ -118,6 +146,26 @@ define Device/hsgq_x100dg
   DEVICE_PACKAGES := gpon-provision
 endef
 TARGET_DEVICES += hsgq_x100dg
+
+# ODI DFP-34X-2C3 SFP stick: the X100DG's 8 MiB layout and boot loader
+# contract, board facts from ReefOS.  EXPERIMENTAL: never booted.
+define Device/odi_dfp-34x-2c3
+  DEVICE_VENDOR := ODI
+  DEVICE_MODEL := DFP-34X-2C3
+  DEVICE_ALT0_VENDOR := ODI
+  DEVICE_ALT0_MODEL := DFP-34X-2C2
+  DEVICE_DTS := rtl9601d_odi-dfp-34x-2c3
+  DEVICE_DTS_DIR := $(DTS_DIR)/realtek-luna
+  SOC := rtl9601d
+  KERNEL_SIZE := $(call flash_kernel_size,2816k)
+  IMAGE_SIZE := 4736k
+  IMAGES := kernel.bin rootfs.bin sysupgrade.bin
+  IMAGE/kernel.bin := append-kernel | check-size $$(KERNEL_SIZE)
+  IMAGE/rootfs.bin := append-rootfs | check-size
+  IMAGE/sysupgrade.bin := append-rootfs | pad-rootfs | check-size | sysupgrade-tar rootfs=$$$$@ | append-metadata
+  DEVICE_PACKAGES := gpon-provision
+endef
+TARGET_DEVICES += odi_dfp-34x-2c3
 
 define Device/ubnt_uf-instant
   DEVICE_VENDOR := Ubiquiti
