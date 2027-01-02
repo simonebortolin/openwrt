@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Technicolor AFM0002 (HiSense LTE3415-SCA+) GPON SFP ONU -- Realtek RTL9601B,
+ * 32 MB DDR2, 16 MB SPI-NOR.
+ *
+ * EXPERIMENTAL, never booted: serial console bring-up from RAM only.  No
+ * Ethernet, no GPON, no laser control (see rtl9601b.dtsi).
+ *
+ * Clean-room: written from the stock partition list (/proc/mtd on
+ * hack-gpon.org) and the stock kernel V1_7_8_210928 (Luna SDK 1.7.1).
+ *
+ * Copyright (C) 2027 Simone Bortolin
+ */
+
+/dts-v1/;
+
+#include "rtl9601b.dtsi"
+
+/ {
+	model = "Technicolor AFM0002 (RTL9601B, console bring-up)";
+	compatible = "technicolor,afm0002", "realtek,rtl9601b";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	/* 31 of the 32 MB: the last one is the PON packet memory on the other
+	 * RTL9601B with a boot log (Nokia G-010G-P, mem=31M).  UNVERIFIED here. */
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00000000 0x01f00000>;
+	};
+};
+
+/* The stock dual-bank map, all of it read-only: nothing here writes the flash. */
+&spi_nor {
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "boot";
+			reg = <0x000000 0x040000>;
+			read-only;
+		};
+		partition@40000 {
+			label = "env";
+			reg = <0x040000 0x002000>;
+			read-only;
+		};
+		partition@42000 {
+			label = "env2";
+			reg = <0x042000 0x002000>;
+			read-only;
+		};
+		partition@44000 {
+			label = "config";
+			reg = <0x044000 0x03c000>;
+			read-only;
+		};
+		partition@80000 {
+			label = "k0";
+			reg = <0x080000 0x300000>;
+			read-only;
+		};
+		partition@380000 {
+			label = "r0";
+			reg = <0x380000 0x4c0000>;
+			read-only;
+		};
+		partition@840000 {
+			label = "k1";
+			reg = <0x840000 0x300000>;
+			read-only;
+		};
+		partition@b40000 {
+			label = "r1";
+			reg = <0xb40000 0x4c0000>;
+			read-only;
+		};
+	};
+};

@@ -253,6 +253,20 @@ define Device/technicolor_afm0003
 endef
 TARGET_DEVICES += technicolor_afm0003
 
+# RTL9601B: the RLX core and platform of the others, another switch and PON
+# register map that no driver here knows.  EXPERIMENTAL, never booted: an
+# initramfs for the serial console only, no Ethernet, no GPON, and no image
+# to write to the flash.  Load it at 0x81000000, over the kernel's end.
+define Device/technicolor_afm0002
+  DEVICE_VENDOR := Technicolor
+  DEVICE_MODEL := AFM0002
+  DEVICE_DTS := rtl9601b_afm0002
+  DEVICE_DTS_DIR := $(DTS_DIR)/realtek-luna
+  SOC := rtl9601b
+  IMAGES :=
+endef
+TARGET_DEVICES += technicolor_afm0002
+
 define Device/genexis_ft-g2110c-2.5g
   DEVICE_VENDOR := Genexis
   DEVICE_MODEL := FiberTwist FT-G2110C-2.5G

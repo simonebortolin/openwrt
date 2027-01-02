@@ -3,7 +3,7 @@
 ARCH:=mips
 SUBTARGET:=taroko-sfp
 BOARD:=realtek-luna
-BOARDNAME:=Realtek Luna - RLX Taroko core, single-port non-WiFi (RTL9601CI, RTL9601D)
+BOARDNAME:=Realtek Luna - RLX Taroko core, single-port non-WiFi (RTL9601B, RTL9601CI, RTL9601D)
 CPU_TYPE:=mips32
 
 # Same core errata mitigations as the taroko subtarget — both run on RLX

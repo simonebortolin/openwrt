@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * Realtek RTL9601B GPON ONU SoC (RLX "Taroko" core).
+ *
+ * The RTL9602C's platform: a boot log of the Nokia G-010G-P reads the same
+ * PRId (0x0000dc02), the UART on input 49 and an LX bus at 200 MHz, and the
+ * stock kernel of the AFM0002 programs the UART, INTC, timer, watchdog and
+ * SPI-NOR blocks at the addresses of rtl9602c.dtsi.  CPU at 100 MHz.
+ *
+ * The switch core and the PON side are another register map (of 544 register
+ * names in common with the RTL9602C, 199 keep their address), and no driver
+ * here knows it: everything that writes there stays off.  0x1b000048, the GPIO
+ * pad enable of the RTL9602C, is a PON control register on this die.
+ */
+
+#include "rtl9602c.dtsi"
+
+&gpio0 {
+	status = "disabled";
+};
+
+&gpio1 {
+	status = "disabled";
+};
+
+&nic {
+	status = "disabled";
+};
+
+&gpon {
+	status = "disabled";
+};
+
+/* Not checked on this die. */
+&{/bus-timeout@18005100} {
+	status = "disabled";
+};
